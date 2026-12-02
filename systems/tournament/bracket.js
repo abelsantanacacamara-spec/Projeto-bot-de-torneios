@@ -234,6 +234,18 @@ function advanceWinner(bracketData, matchId, winnerTeam) {
     const match = bracketData.matches.find(m => m.id === matchId);
     if (!match) return { bracketData, nextMatch: null };
 
+    if (match.status === 'completed') {
+        const nextPending = bracketData.matches.find(m => m.status === 'pending' && !m.isBye);
+        return {
+            bracketData,
+            alreadyCompleted: true,
+            nextMatch: nextPending,
+            isNewRound: false,
+            isFinal: Boolean(bracketData.isFinal),
+            champion: bracketData.champion || null
+        };
+    }
+
     match.winner = winnerTeam;
     match.status = 'completed';
 

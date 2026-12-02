@@ -8,10 +8,22 @@ const cookieParser = require('cookie-parser');
 const session = require('express-session');
 const FileStore = require('session-file-store')(session);
 
+// Handlers globais para nunca perder erros silenciosamente nos logs do Render
+process.on('unhandledRejection', (reason, promise) => {
+    console.error('❌ [UnhandledRejection]', reason);
+});
+
+process.on('uncaughtException', (err) => {
+    console.error('❌ [UncaughtException]', err);
+});
+
 // ==========================================
 // 1. CONFIGURAÇÃO EXPRESS (ORDEM CRÍTICA)
 // ==========================================
 const PORT = process.env.PORT || process.env.VCAP_APP_PORT || 8080;
+
+const sessionPath = path.join(__dirname, 'data', 'sessions');
+if (!fs.existsSync(sessionPath)) fs.mkdirSync(sessionPath, { recursive: true });
 
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
@@ -19,64 +31,81 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json());
 app.use(cookieParser());
 app.set('trust proxy', 1);
+app.use(session({
+    store: new FileStore({ path: sessionPath, logFn: () => {} }),
+    secret: process.env.SESSION_SECRET || 'simulator-bot-secret-key-2024',
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+        secure: process.env.NODE_ENV === 'production',
+        httpOnly: true,
+        sameSite: 'lax',
+        maxAge: 7 * 24 * 60 * 60 * 1000
+    }
+}));
 
 // ==========================================
-// 2. FUNÇÃO DEPLOY DE COMANDOS (NECESSÁRIA ANTES)
+// 2. FUNÇÃO DEPLOY DE COMANDOS (SEM DUPLICAÇÃO)
 // ==========================================
-async function deployCommands() {
+let deployingInProgress = false;
+
+async function deployCommands(force = false) {
+    if (deployingInProgress) return;
+
+    const pendingClients = clients.filter(c => c.isReady() && (c.botConfig.applicationId || c.application?.id) && (force || !c.commandsRegistered));
+    if (pendingClients.length === 0) return;
+
+    deployingInProgress = true;
     try {
         console.log('🔄 Iniciando deploy automático de comandos...');
         const { REST, Routes } = require('discord.js');
-        const fs = require('fs');
-        const path = require('path');
-        
+
         const commands = [];
         const commandsPath = path.join(__dirname, 'commands');
         const commandFiles = fs.readdirSync(commandsPath).filter(file => file.endsWith('.js'));
-        
-        console.log(`📦 Encontrados ${commandFiles.length} arquivos de comando`);
-        
+
         for (const file of commandFiles) {
             const command = require(path.join(commandsPath, file));
             if ('data' in command && 'execute' in command) {
                 commands.push(command.data.toJSON());
-                console.log(`✅ Comando preparado: ${command.data.name}`);
             }
         }
-        
+
         console.log(`🚀 Registrando ${commands.length} comandos na API do Discord...`);
-        
-        // Deploy para cada bot
-        for (const client of clients) {
-            console.log(`🤖 Verificando bot: ${client.botConfig.name}`);
-            console.log(`   - Application ID: ${client.botConfig.applicationId}`);
-            console.log(`   - Ready: ${client.isReady()}`);
-            
-            if (client.botConfig.applicationId && client.isReady()) {
-                const rest = new REST().setToken(client.botConfig.token);
+
+        for (const client of pendingClients) {
+            const appId = client.botConfig.applicationId || client.application?.id;
+            if (appId && client.isReady()) {
+                const rest = new REST({ timeout: 15000 }).setToken(client.botConfig.token);
                 try {
                     await rest.put(
-                        Routes.applicationCommands(client.botConfig.applicationId),
+                        Routes.applicationCommands(appId),
                         { body: commands }
                     );
+                    client.commandsRegistered = true;
                     console.log(`✅ [${client.botConfig.name}] Comandos registrados: ${commands.length}`);
                 } catch (error) {
                     console.error(`❌ [${client.botConfig.name}] Erro ao registrar comandos:`, error.message);
-                    console.error(`   Status:`, error.status);
-                    console.error(`   Stack:`, error.stack);
                 }
-            } else {
-                console.log(`⚠️ [${client.botConfig.name}] Pulando - Application ID ou Ready false`);
             }
         }
     } catch (error) {
         console.error('❌ Erro no deploy de comandos:', error);
-        console.error('   Stack:', error.stack);
+    } finally {
+        deployingInProgress = false;
     }
 }
 
-// Endpoint para debug de variáveis de ambiente
+function isAdminHttpAuthorized(req) {
+    const secret = process.env.ADMIN_SECRET || process.env.DEPLOY_SECRET;
+    if (!secret) return false;
+    const provided = req.headers['x-admin-secret'] || req.query.secret;
+    return provided === secret;
+}
+
+// Endpoint para debug de variáveis de ambiente (sem expor valores sensíveis publicamente)
 app.get('/debug-env', (req, res) => {
+    const authorized = isAdminHttpAuthorized(req);
     const envVars = {
         BOT_TOKEN_1: process.env.BOT_TOKEN_1 ? '✅ Definido' : '❌ Não definido',
         BOT_TOKEN: process.env.BOT_TOKEN ? '✅ Definido' : '❌ Não definido',
@@ -84,80 +113,79 @@ app.get('/debug-env', (req, res) => {
         BOT_TOKEN_3: process.env.BOT_TOKEN_3 ? '✅ Definido' : '❌ Não definido',
         BOT_TOKEN_4: process.env.BOT_TOKEN_4 ? '✅ Definido' : '❌ Não definido',
         BOT_TOKEN_5: process.env.BOT_TOKEN_5 ? '✅ Definido' : '❌ Não definido',
-        APPLICATION_ID_1: process.env.APPLICATION_ID_1 || '❌ Não definido',
-        APPLICATION_ID: process.env.APPLICATION_ID || '❌ Não definido',
-        APPLICATION_ID_2: process.env.APPLICATION_ID_2 || '❌ Não definido',
-        APPLICATION_ID_3: process.env.APPLICATION_ID_3 || '❌ Não definido',
-        APPLICATION_ID_4: process.env.APPLICATION_ID_4 || '❌ Não definido',
-        APPLICATION_ID_5: process.env.APPLICATION_ID_5 || '❌ Não definido',
-        OWNER_ID: process.env.OWNER_ID || '❌ Não definido',
-        OWNER_ID_2: process.env.OWNER_ID_2 || '❌ Não definido'
+        APPLICATION_ID_1: process.env.APPLICATION_ID_1 ? '✅ Definido' : '❌ Não definido',
+        APPLICATION_ID: process.env.APPLICATION_ID ? '✅ Definido' : '❌ Não definido',
+        OWNER_ID: process.env.OWNER_ID ? '✅ Definido' : '❌ Não definido',
+        OWNER_ID_2: process.env.OWNER_ID_2 ? '✅ Definido' : '❌ Não definido'
     };
-    
+
     res.json({
         timestamp: new Date().toISOString(),
+        authorized,
         environment: envVars,
         botConfigs: botConfigs.map(config => ({
             name: config.name,
             hasToken: !!config.token,
-            applicationId: config.applicationId
+            hasApplicationId: !!config.applicationId
         }))
     });
 });
 
-// Endpoint para deploy manual de comandos
+// Endpoint para deploy manual de comandos (protegido se ADMIN_SECRET/DEPLOY_SECRET estiver definido)
 app.get('/deploy-commands', async (req, res) => {
+    if ((process.env.ADMIN_SECRET || process.env.DEPLOY_SECRET) && !isAdminHttpAuthorized(req)) {
+        return res.status(403).json({ success: false, error: 'Não autorizado' });
+    }
     try {
         console.log('🚀 Deploy manual de comandos solicitado via HTTP...');
-        await deployCommands();
-        res.json({ 
-            success: true, 
+        await deployCommands(true);
+        res.json({
+            success: true,
             message: 'Deploy de comandos executado com sucesso!',
             timestamp: new Date().toISOString()
         });
     } catch (error) {
         console.error('❌ Erro no deploy manual:', error);
-        res.status(500).json({ 
-            success: false, 
+        res.status(500).json({
+            success: false,
             error: error.message,
             timestamp: new Date().toISOString()
         });
     }
 });
 
-// Endpoint de Health Check (Prioridade Máxima para Railway)
+// Endpoints de Health Check (Prioridade Máxima para Render / UptimeRobot)
 app.get('/ping', (req, res) => res.status(200).send('pong'));
-app.get('/health', (req, res) => res.status(200).json({ status: 'ok' }));
+app.get('/health', (req, res) => {
+    const botStatuses = clients.map(c => ({
+        name: c.botConfig.name,
+        ready: c.isReady(),
+        wsStatus: c.ws?.status ?? null,
+        ping: c.ws?.ping ?? null,
+        guilds: c.guilds?.cache?.size ?? 0
+    }));
+    res.status(200).json({
+        status: 'ok',
+        uptime: formatUptime(process.uptime()),
+        bots: botStatuses,
+        timestamp: new Date().toISOString()
+    });
+});
 
 // ==========================================
-// 2. INICIALIZAÇÃO DO SERVIDOR (RAILWAY PRECISA DISSO IMEDIATAMENTE)
+// 3. INICIALIZAÇÃO DO SERVIDOR HTTP
 // ==========================================
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`🌐 Servidor web rodando em 0.0.0.0:${PORT}`);
 });
 
 // ==========================================
-// 3. CARREGAMENTO DOS MÓDULOS PESADOS (APÓS O LISTEN)
+// 4. CARREGAMENTO DOS CLIENTES DISCORD
 // ==========================================
-const { Client, GatewayIntentBits, Collection, REST, Routes, MessageFlags } = require('discord.js');
+const { Client, GatewayIntentBits, Collection } = require('discord.js');
 const { initDatabase } = require('./utils/database');
 
-// Lógica de Bots
 const botConfigs = [];
-console.log('🔍 Verificando variáveis de ambiente:');
-console.log(`   BOT_TOKEN_1: ${process.env.BOT_TOKEN_1 ? '✅ Definido' : '❌ Não definido'}`);
-console.log(`   BOT_TOKEN: ${process.env.BOT_TOKEN ? '✅ Definido' : '❌ Não definido'}`);
-console.log(`   BOT_TOKEN_2: ${process.env.BOT_TOKEN_2 ? '✅ Definido' : '❌ Não definido'}`);
-console.log(`   BOT_TOKEN_3: ${process.env.BOT_TOKEN_3 ? '✅ Definido' : '❌ Não definido'}`);
-console.log(`   BOT_TOKEN_4: ${process.env.BOT_TOKEN_4 ? '✅ Definido' : '❌ Não definido'}`);
-console.log(`   BOT_TOKEN_5: ${process.env.BOT_TOKEN_5 ? '✅ Definido' : '❌ Não definido'}`);
-console.log(`   APPLICATION_ID_1: ${process.env.APPLICATION_ID_1 || '❌ Não definido'}`);
-console.log(`   APPLICATION_ID: ${process.env.APPLICATION_ID || '❌ Não definido'}`);
-console.log(`   APPLICATION_ID_2: ${process.env.APPLICATION_ID_2 || '❌ Não definido'}`);
-console.log(`   APPLICATION_ID_3: ${process.env.APPLICATION_ID_3 || '❌ Não definido'}`);
-console.log(`   APPLICATION_ID_4: ${process.env.APPLICATION_ID_4 || '❌ Não definido'}`);
-console.log(`   APPLICATION_ID_5: ${process.env.APPLICATION_ID_5 || '❌ Não definido'}`);
-
 const token1 = process.env.BOT_TOKEN_1 || process.env.BOT_TOKEN;
 if (token1) botConfigs.push({ name: 'Bot 1', token: token1, applicationId: process.env.APPLICATION_ID_1 || process.env.APPLICATION_ID || null });
 if (process.env.BOT_TOKEN_2) botConfigs.push({ name: 'Bot 2', token: process.env.BOT_TOKEN_2, applicationId: process.env.APPLICATION_ID_2 || null });
@@ -166,125 +194,333 @@ if (process.env.BOT_TOKEN_4) botConfigs.push({ name: 'Bot 4', token: process.env
 if (process.env.BOT_TOKEN_5) botConfigs.push({ name: 'Bot 5', token: process.env.BOT_TOKEN_5, applicationId: process.env.APPLICATION_ID_5 || null });
 
 console.log(`📦 Configurações de bots criadas: ${botConfigs.length}`);
-botConfigs.forEach((config, index) => {
-    console.log(`   Bot ${index + 1}: ${config.name} - Application ID: ${config.applicationId || '❌ NULL'}`);
-});
 
 const clients = [];
+
 function createClient(config) {
-    const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
-    client.botConfig = config; client.commands = new Collection();
+    const client = new Client({
+        intents: [
+            GatewayIntentBits.Guilds,
+            GatewayIntentBits.GuildMessages,
+            GatewayIntentBits.MessageContent
+        ]
+    });
+    client.botConfig = config;
+    client.commands = new Collection();
+    client.disconnectedSince = null;
+    client.reconnectingAttempt = false;
+
     const { loadCommands } = require('./handlers/commandHandler');
     loadCommands(client);
-    
-    // Evento para pegar Application ID automaticamente quando o bot ficar online
-    client.once('clientReady', async () => {
-        if (!client.botConfig.applicationId && client.application) {
-            client.botConfig.applicationId = client.application.id;
-            console.log(`🆔 [${client.botConfig.name}] Application ID obtido automaticamente: ${client.application.id}`);
+
+    // Logs detalhados de Gateway / REST para diagnosticar qualquer queda ou rate-limit no Render
+    client.on('error', (err) => {
+        console.error(`❌ [${config.name}] Client error:`, err);
+    });
+    client.on('warn', (info) => {
+        console.warn(`⚠️ [${config.name}] Client warn:`, info);
+    });
+    client.on('shardError', (err, shardId) => {
+        console.error(`❌ [${config.name}] Shard ${shardId} error:`, err);
+    });
+    client.on('shardDisconnect', (event, shardId) => {
+        console.warn(`🔌 [${config.name}] Shard ${shardId} desconectada (code=${event?.code}, reason=${event?.reason || 'N/A'})`);
+        if (!client.disconnectedSince) {
+            client.disconnectedSince = Date.now();
         }
     });
-    
-    // Eventos
-    try {
-        const interactionHandler = require('./events/interactionCreate');
-        client.on('interactionCreate', async (interaction) => {
-            try {
-                await interactionHandler.execute(interaction);
-            } catch (err) {
-                console.error('Erro no interactionCreate:', err);
-                
-                // Tenta responder ao usuário se houve erro
-                if (interaction && !interaction.replied && !interaction.deferred) {
-                    try {
-                        await interaction.reply({
-                            content: '❌ Ocorreu um erro ao processar este comando. Tente novamente.',
-                            flags: MessageFlags.Ephemeral
-                        });
-                    } catch (replyErr) {
-                        console.error('Erro ao responder sobre o erro:', replyErr);
-                    }
-                } else if (interaction && interaction.deferred && !interaction.replied) {
-                    try {
-                        await interaction.editReply({
-                            content: '❌ Ocorreu um erro ao processar este comando. Tente novamente.'
-                        });
-                    } catch (editErr) {
-                        console.error('Erro ao editar resposta sobre o erro:', editErr);
-                    }
-                }
-            }
-        });
-    } catch (err) {
-        console.error('Falha ao registrar interactionCreate:', err);
-    }
-    client.once('clientReady', async () => {
-        try { const event = require('./events/ready'); await event.execute(client); } catch (error) { console.error(`Erro Ready ${config.name}:`, error); }
+    client.on('shardReconnecting', (shardId) => {
+        console.log(`🔄 [${config.name}] Shard ${shardId} reconectando...`);
     });
+    client.on('shardResume', (shardId, replayedEvents) => {
+        console.log(`✅ [${config.name}] Shard ${shardId} reconectada (${replayedEvents} eventos)`);
+        client.disconnectedSince = null;
+    });
+    client.on('invalidated', () => {
+        console.error(`🚨 [${config.name}] Sessão invalidada pelo Discord! Tentando reconectar...`);
+        client.disconnectedSince = Date.now();
+    });
+    client.rest.on('rateLimited', (info) => {
+        console.warn(`⏳ [${config.name}] REST Rate Limited: route=${info.route}, timeToReset=${info.timeToReset}ms, global=${info.global}`);
+    });
+
+    // Evento Ready
+    const readyEvent = require('./events/ready');
+    client.once('clientReady', async () => {
+        client.disconnectedSince = null;
+        if (!client.botConfig.applicationId && client.application) {
+            client.botConfig.applicationId = client.application.id;
+        }
+        try {
+            await readyEvent.execute(client);
+        } catch (error) {
+            console.error(`Erro Ready ${config.name}:`, error);
+        }
+        if (!client.commandsRegistered) {
+            setTimeout(() => {
+                deployCommands(false);
+            }, 3000);
+        }
+    });
+
+    // Evento InteractionCreate
+    const interactionHandler = require('./events/interactionCreate');
+    client.on('interactionCreate', async (interaction) => {
+        try {
+            await interactionHandler.execute(interaction);
+        } catch (err) {
+            console.error(`❌ [${config.name}] Erro não tratado no interactionCreate:`, err);
+        }
+    });
+
+    // Evento GuildCreate (banimento de servidores e boas-vindas)
+    const guildCreateHandler = require('./events/guildCreate');
+    client.on('guildCreate', async (guild) => {
+        try {
+            await guildCreateHandler.execute(guild);
+        } catch (err) {
+            console.error(`❌ [${config.name}] Erro no guildCreate:`, err);
+        }
+    });
+
+    // Evento GuildDelete
+    const guildDeleteHandler = require('./events/guildDelete');
+    client.on('guildDelete', async (guild) => {
+        try {
+            await guildDeleteHandler.execute(guild);
+        } catch (err) {
+            console.error(`❌ [${config.name}] Erro no guildDelete:`, err);
+        }
+    });
+
+    // Evento MessageCreate (Kaori)
+    const messageCreateHandler = require('./events/messageCreate');
+    client.on('messageCreate', async (message) => {
+        try {
+            await messageCreateHandler.execute(message);
+        } catch (err) {
+            console.error(`❌ [${config.name}] Erro no messageCreate:`, err);
+        }
+    });
+
+    // Evento MessageDelete (limpeza de painéis de rank ao vivo)
+    const messageDeleteHandler = require('./events/messageDelete');
+    client.on('messageDelete', async (message) => {
+        try {
+            await messageDeleteHandler.execute(message);
+        } catch (err) {
+            console.error(`❌ [${config.name}] Erro no messageDelete:`, err);
+        }
+    });
+
     return client;
 }
-for (const config of botConfigs) { clients.push(createClient(config)); }
 
-// Rotas do Dashboard
+for (const config of botConfigs) {
+    clients.push(createClient(config));
+}
+
+// Watchdog do Gateway: evita que o bot fique zumbi (HTTP /ping 200 mas Discord offline/travado)
+setInterval(async () => {
+    for (const client of clients) {
+        try {
+            const isHealthy = client.isReady() && client.ws?.status === 0;
+            if (isHealthy) {
+                client.disconnectedSince = null;
+                continue;
+            }
+
+            if (!client.disconnectedSince) {
+                client.disconnectedSince = Date.now();
+                continue;
+            }
+
+            const downMs = Date.now() - client.disconnectedSince;
+            if (downMs >= 3 * 60 * 1000 && !client.reconnectingAttempt) {
+                client.reconnectingAttempt = true;
+                console.warn(`⚠️ [${client.botConfig.name}] Gateway fora há ${Math.round(downMs / 1000)}s (wsStatus=${client.ws?.status}). Tentando reconexão...`);
+                try {
+                    client.destroy();
+                    await client.login(client.botConfig.token);
+                    client.disconnectedSince = null;
+                    console.log(`✅ [${client.botConfig.name}] Reconexão bem-sucedida pelo watchdog!`);
+                } catch (reloginErr) {
+                    console.error(`❌ [${client.botConfig.name}] Falha ao reconectar:`, reloginErr.message);
+                    if (downMs >= 6 * 60 * 1000) {
+                        console.error(`🚨 [${client.botConfig.name}] Gateway irrecuperável há >6 min. Reiniciando processo para o Render subir limpo...`);
+                        process.exit(1);
+                    }
+                } finally {
+                    client.reconnectingAttempt = false;
+                }
+            }
+        } catch (err) {
+            console.error('Erro no watchdog do Gateway:', err.message);
+        }
+    }
+}, 60 * 1000);
+
+// ==========================================
+// 5. ROTAS DO DASHBOARD (COM CACHE ANTI-429)
+// ==========================================
 function formatUptime(seconds) {
-    const d = Math.floor(seconds / 86400), h = Math.floor((seconds % 86400) / 3600), m = Math.floor((seconds % 3600) / 60), s = Math.floor(seconds % 60);
+    const d = Math.floor(seconds / 86400);
+    const h = Math.floor((seconds % 86400) / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = Math.floor(seconds % 60);
     return `${d > 0 ? d + 'd ' : ''}${h > 0 ? h + 'h ' : ''}${m > 0 ? m + 'm ' : ''}${s}s`;
+}
+
+let dashboardCache = { data: null, expiresAt: 0 };
+const userDisplayCache = new Map();
+const guildInviteCache = new Map();
+
+async function buildDashboardData() {
+    const now = Date.now();
+    if (dashboardCache.data && now < dashboardCache.expiresAt) {
+        // Atualiza apenas uptime em tempo real
+        dashboardCache.data.stats.uptime = formatUptime(process.uptime());
+        return dashboardCache.data;
+    }
+
+    const readyClients = clients.filter(c => c.isReady());
+    if (readyClients.length === 0) {
+        return null;
+    }
+
+    const primaryClient = readyClients[0];
+    const { getRankGlobal, countActiveTournaments, getTopServers } = require('./utils/database');
+    const activeSimulators = await countActiveTournaments();
+    const topPlayers = await getRankGlobal(10);
+
+    const rankGlobalWithNames = await Promise.all(topPlayers.map(async (player) => {
+        const cachedUser = userDisplayCache.get(player.user_id);
+        if (cachedUser && now < cachedUser.expiresAt) {
+            return { id: player.user_id, username: cachedUser.username, wins: player.wins || 0, points: player.points || 0 };
+        }
+
+        let username = 'Jogador Desconhecido';
+        for (const client of readyClients) {
+            const cached = client.users.cache.get(player.user_id);
+            if (cached) {
+                username = cached.displayName || cached.username;
+                break;
+            }
+            try {
+                const user = await Promise.race([
+                    client.users.fetch(player.user_id),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500))
+                ]);
+                if (user) {
+                    username = user.displayName || user.username;
+                    break;
+                }
+            } catch (_) {}
+        }
+        userDisplayCache.set(player.user_id, { username, expiresAt: now + 10 * 60 * 1000 });
+        return { id: player.user_id, username, wins: player.wins || 0, points: player.points || 0 };
+    }));
+
+    const topServersData = await getTopServers(10);
+    const topServers = [];
+    for (const server of topServersData) {
+        if (topServers.length >= 3) break;
+        for (const client of readyClients) {
+            const guild = client.guilds.cache.get(server.guildId);
+            if (guild) {
+                let inviteUrl = guildInviteCache.get(guild.id)?.url || null;
+                const inviteEntry = guildInviteCache.get(guild.id);
+                if (!inviteEntry || now >= inviteEntry.expiresAt) {
+                    try {
+                        const invites = await Promise.race([
+                            guild.invites.fetch(),
+                            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500))
+                        ]);
+                        const permanentInvite = invites.find(inv => inv.maxAge === 0) || invites.first();
+                        inviteUrl = permanentInvite ? `https://discord.gg/${permanentInvite.code}` : null;
+                    } catch (_) {}
+                    guildInviteCache.set(guild.id, { url: inviteUrl, expiresAt: now + 10 * 60 * 1000 });
+                }
+                topServers.push({
+                    name: guild.name,
+                    icon: guild.iconURL(),
+                    memberCount: guild.memberCount,
+                    simulatorsCreated: server.simulatorsCreated,
+                    inviteUrl
+                });
+                break;
+            }
+        }
+    }
+
+    let totalGuilds = 0;
+    let totalUsers = 0;
+    const allGuilds = [];
+    for (const client of readyClients) {
+        totalGuilds += client.guilds.cache.size;
+        totalUsers += client.guilds.cache.reduce((acc, guild) => acc + (guild.memberCount || 0), 0);
+        client.guilds.cache.forEach(g => allGuilds.push({ name: g.name, memberCount: g.memberCount || 0, icon: g.iconURL() }));
+    }
+
+    allGuilds.sort((a, b) => b.memberCount - a.memberCount);
+
+    const data = {
+        bot: {
+            username: primaryClient.user.username,
+            avatar: primaryClient.user.displayAvatarURL(),
+            tag: primaryClient.user.tag
+        },
+        stats: {
+            totalGuilds,
+            totalUsers,
+            totalCommands: primaryClient.commands.size,
+            totalPlayers: topPlayers.length,
+            activeSimulators,
+            uptime: formatUptime(process.uptime()),
+            totalBots: clients.length,
+            onlineBots: readyClients.length
+        },
+        ready: true,
+        rankGlobal: rankGlobalWithNames,
+        topServers,
+        guilds: allGuilds,
+        bots: readyClients.map(c => ({
+            username: c.user.username,
+            avatar: c.user.displayAvatarURL(),
+            tag: c.user.tag,
+            guilds: c.guilds.cache.size
+        }))
+    };
+
+    dashboardCache = { data, expiresAt: now + 60 * 1000 };
+    return data;
 }
 
 app.get('/', async (req, res) => {
     try {
-        const readyClients = clients.filter(c => c.isReady());
-        if (readyClients.length === 0) {
+        const data = await buildDashboardData();
+        if (!data) {
             return res.render('dashboard', {
                 bot: null, stats: null, ready: false, bots: [], rankGlobal: [], topServers: [], guilds: []
             });
         }
-        const primaryClient = readyClients[0];
-        const { getRankGlobal, countActiveTournaments, getTopServers } = require('./utils/database');
-        const activeSimulators = await countActiveTournaments();
-        const topPlayers = await getRankGlobal(10);
-        const rankGlobalWithNames = await Promise.all(topPlayers.map(async (player) => {
-            let username = 'Jogador Desconhecido';
-            for (const client of readyClients) {
-                try {
-                    const user = await client.users.fetch(player.user_id);
-                    if (user) { username = user.displayName || user.username; break; }
-                } catch (err) {}
-            }
-            return { id: player.user_id, username, wins: player.wins || 0, points: player.points || 0 };
-        }));
-        const topServersData = await getTopServers(10);
-        const topServers = [];
-        for (const server of topServersData) {
-            if (topServers.length >= 3) break;
-            for (const client of readyClients) {
-                const guild = client.guilds.cache.get(server.guildId);
-                if (guild) {
-                    let inviteUrl = null;
-                    try {
-                        const invites = await guild.invites.fetch();
-                        const permanentInvite = invites.find(inv => inv.maxAge === 0) || invites.first();
-                        if (permanentInvite) inviteUrl = `https://discord.gg/${permanentInvite.code}`;
-                    } catch (err) {}
-                    topServers.push({ name: guild.name, icon: guild.iconURL(), memberCount: guild.memberCount, simulatorsCreated: server.simulatorsCreated, inviteUrl });
-                    break;
-                }
-            }
+        res.render('dashboard', data);
+    } catch (error) {
+        console.error('Erro ao carregar dashboard:', error);
+        res.status(500).send('Erro ao carregar dashboard');
+    }
+});
+
+app.get('/api/stats', async (req, res) => {
+    try {
+        const data = await buildDashboardData();
+        if (!data) {
+            return res.json({ ready: false, stats: null });
         }
-        let totalGuilds = 0, totalUsers = 0;
-        const allGuilds = [];
-        for (const client of readyClients) {
-            totalGuilds += client.guilds.cache.size;
-            totalUsers += client.guilds.cache.reduce((acc, guild) => acc + guild.memberCount, 0);
-            client.guilds.cache.forEach(g => allGuilds.push({ name: g.name, memberCount: g.memberCount, icon: g.iconURL() }));
-        }
-        const stats = { totalGuilds, totalUsers, totalCommands: primaryClient.commands.size, totalPlayers: topPlayers.length, activeSimulators, uptime: formatUptime(process.uptime()), totalBots: clients.length, onlineBots: readyClients.length };
-        allGuilds.sort((a, b) => b.memberCount - a.memberCount);
-        res.render('dashboard', {
-            bot: { username: primaryClient.user.username, avatar: primaryClient.user.displayAvatarURL(), tag: primaryClient.user.tag },
-            stats, ready: true, rankGlobal: rankGlobalWithNames, topServers: topServers.filter(s => s !== null), guilds: allGuilds, bots: readyClients.map(c => ({ username: c.user.username, avatar: c.user.displayAvatarURL(), tag: c.user.tag, guilds: c.guilds.cache.size }))
-        });
-    } catch (error) { res.status(500).send('Erro ao carregar dashboard'); }
+        res.json({ ready: true, stats: data.stats });
+    } catch (error) {
+        res.status(500).json({ ready: false, error: 'Erro ao obter estatísticas' });
+    }
 });
 
 app.get('/loja', async (req, res) => {
@@ -299,41 +535,45 @@ app.get('/loja', async (req, res) => {
             const playerData = await getPlayer(req.session.user.id);
             user = { ...req.session.user, coins: playerData?.coins || 0 };
         }
-        res.render('loja', { catalog, topBuyers, user, bot: primaryClient ? { username: primaryClient.user.username, avatar: primaryClient.user.displayAvatarURL(), tag: primaryClient.user.tag } : null, ready: readyClients.length > 0 });
-    } catch (error) { res.status(500).send('Erro ao carregar loja'); }
+        res.render('loja', {
+            catalog,
+            topBuyers,
+            user,
+            bot: primaryClient ? { username: primaryClient.user.username, avatar: primaryClient.user.displayAvatarURL(), tag: primaryClient.user.tag } : null,
+            ready: readyClients.length > 0
+        });
+    } catch (error) {
+        console.error('Erro ao carregar loja:', error);
+        res.status(500).send('Erro ao carregar loja');
+    }
 });
 
 // ==========================================
-// 5. BANCO DE DADOS E SESSÕES (BACKGROUND)
+// 6. BANCO DE DADOS E LOGIN DOS BOTS
 // ==========================================
 async function start() {
     try {
-        const sessionPath = path.join(__dirname, 'data', 'sessions');
-        if (!fs.existsSync(sessionPath)) fs.mkdirSync(sessionPath, { recursive: true });
         await initDatabase();
-        
-        app.use(session({
-            store: new FileStore({ path: sessionPath, logFn: () => {} }),
-            secret: process.env.SESSION_SECRET || 'simulator-bot-secret-key-2024',
-            resave: false, saveUninitialized: false,
-            cookie: { secure: process.env.NODE_ENV === 'production', httpOnly: true, sameSite: 'lax', maxAge: 7 * 24 * 60 * 60 * 1000 }
-        }));
 
-        for (const client of clients) {
+        const loginPromises = clients.map(client =>
             client.login(client.botConfig.token)
                 .then(() => {
-                    console.log(`✅ [${client.botConfig.name}] Online.`);
-                    // Fazer deploy dos comandos quando o bot ficar online
-                    console.log(`⏰ Agendando deploy de comandos em 5 segundos...`);
-                    setTimeout(() => {
-                        console.log(`🚀 Executando deploy agendado para [${client.botConfig.name}]`);
-                        console.log(`   Application ID atual: ${client.botConfig.applicationId || '❌ NULL'}`);
-                        deployCommands();
-                    }, 5000); // Aumentado para 5 segundos para dar tempo do Application ID ser obtido
+                    console.log(`✅ [${client.botConfig.name}] Login concluído.`);
                 })
-                .catch(err => console.error(`❌ [${client.botConfig.name}] Falha:`, err.message));
-        }
-    } catch (error) { console.error('Erro background:', error); }
+                .catch(err => {
+                    console.error(`❌ [${client.botConfig.name}] Falha no login:`, err.message);
+                })
+        );
+
+        await Promise.allSettled(loginPromises);
+
+        // Executa o deploy de comandos UMA ÚNICA VEZ após os bots conectarem
+        setTimeout(() => {
+            deployCommands(false);
+        }, 5000);
+    } catch (error) {
+        console.error('Erro na inicialização:', error);
+    }
 }
 
 setTimeout(start, 500);

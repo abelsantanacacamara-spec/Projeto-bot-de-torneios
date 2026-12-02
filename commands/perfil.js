@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const { getPlayer, getRankGlobal, getShopCatalog } = require('../utils/database');
-const { createErrorEmbed } = require('../utils/embeds');
+const { createErrorEmbed, BLUE_COLOR } = require('../utils/embeds');
 const { getEmojis } = require('../utils/emojis');
 
 module.exports = {
@@ -35,7 +35,7 @@ module.exports = {
                 equippedTitleData = catalog.titles.find(t => t.id === player.equippedTitle);
             }
             
-            const embedColor = equippedBannerData ? parseInt(equippedBannerData.color.replace('#', ''), 16) : 0xFF0000;
+            const embedColor = equippedBannerData ? parseInt(equippedBannerData.color.replace('#', ''), 16) : BLUE_COLOR;
             
             const displayName = targetUser.displayName || targetUser.username;
             const titleDisplay = equippedTitleData ? equippedTitleData.display : (player && player.totalWins >= 1 ? '◇ Novato ◇' : '');

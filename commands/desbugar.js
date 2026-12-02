@@ -1,7 +1,8 @@
 // desbugar.js - Comando para limpar simulador travado
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
-const { getTournamentById, deleteTournament, getAllTournaments } = require('../utils/database');
+const { getTournamentById, deleteTournament, getAllTournaments, isOwnerOrAuthorized } = require('../utils/database');
 const { createErrorEmbed, createSuccessEmbed } = require('../utils/embeds');
+const { cleanupTournamentChannels, cancelSimulatorTimeout } = require('../systems/tournament/manager');
 
 module.exports = {
     data: new SlashCommandBuilder()
@@ -13,51 +14,45 @@ module.exports = {
                 .setRequired(false)),
 
     async execute(interaction) {
-        const simulatorId = interaction.options.getString('id');
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+        const simulatorId = interaction.options.getString('id')?.trim();
         let tournament;
 
         if (simulatorId) {
             tournament = await getTournamentById(simulatorId);
         } else {
             const allTs = await getAllTournaments();
-            tournament = allTs.find(t => t.channelId === interaction.channelId || t.categoryId === interaction.channel.parentId);
+            tournament = allTs.find(t =>
+                t.channel_id === interaction.channelId ||
+                t.channelId === interaction.channelId ||
+                (t.category_id && t.category_id === interaction.channel?.parentId) ||
+                (t.categoryId && t.categoryId === interaction.channel?.parentId)
+            );
         }
 
         if (!tournament) {
-            return interaction.reply({
-                embeds: [createErrorEmbed('Simulador não encontrado.', interaction.client)],
-                flags: MessageFlags.Ephemeral
+            return interaction.editReply({
+                embeds: [createErrorEmbed('Simulador não encontrado.', interaction.client)]
             });
         }
 
-        const OWNER_ID = process.env.OWNER_ID;
-        if (interaction.user.id !== tournament.creatorId && interaction.user.id !== OWNER_ID) {
-            return interaction.reply({
-                embeds: [createErrorEmbed('Apenas o criador do simulador ou o dono do bot pode desbugá-lo.', interaction.client)],
-                flags: MessageFlags.Ephemeral
+        const creatorId = tournament.creator_id || tournament.creatorId;
+        const authorized = interaction.user.id === creatorId || await isOwnerOrAuthorized(interaction.user.id);
+        if (!authorized) {
+            return interaction.editReply({
+                embeds: [createErrorEmbed('Apenas o criador do simulador ou o dono do bot pode desbugá-lo.', interaction.client)]
             });
         }
-
-        await interaction.deferReply();
 
         try {
-            if (tournament.categoryId) {
-                const category = interaction.guild.channels.cache.get(tournament.categoryId);
-                if (category) {
-                    const categoryChannels = category.children.cache;
-                    for (const [, channel] of categoryChannels) {
-                        try { await channel.delete('Simulador desbugado'); } catch (e) {}
-                    }
-                    try { await category.delete('Simulador desbugado'); } catch (e) {}
-                }
-            }
-
+            cancelSimulatorTimeout(tournament.id);
+            await cleanupTournamentChannels(interaction.guild, tournament, 'Simulador desbugado');
             await deleteTournament(tournament.id);
 
             await interaction.editReply({
-                embeds: [createSuccessEmbed('Simulador desbugado com sucesso!', interaction.client)]
+                embeds: [createSuccessEmbed(`Simulador \`${tournament.id}\` desbugado e limpo com sucesso!`, interaction.client)]
             });
-
         } catch (error) {
             console.error('Erro ao desbugar simulador:', error);
             await interaction.editReply({

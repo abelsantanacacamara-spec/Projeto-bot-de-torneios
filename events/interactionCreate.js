@@ -1,5 +1,7 @@
-// interactionCreate.js - Gerencia todas as interações (comandos e botões)
-const { handleButton } = require('../handlers/buttonHandler');
+// interactionCreate.js - Gerencia todas as interações (comandos, autocompletes e botões)
+const { handleButton, notifyGuildBeforeLeaving } = require('../handlers/buttonHandler');
+const { isGuildBanned } = require('../utils/database');
+const { createBlueEmbed } = require('../utils/embeds');
 const { MessageFlags } = require('discord.js');
 const { getEmojis } = require('../utils/emojis');
 
@@ -7,14 +9,52 @@ module.exports = {
     name: 'interactionCreate',
     async execute(interaction) {
         const emojis = getEmojis(interaction.client);
-        
+
+        // Se o servidor estiver banido, recusa, avisa antes e sai imediatamente
+        if (interaction.guildId && await isGuildBanned(interaction.guildId)) {
+            try {
+                if (!interaction.replied && !interaction.deferred && !interaction.isAutocomplete()) {
+                    await interaction.reply({
+                        content: `${emojis.negative} Este servidor está banido de usar este bot.`,
+                        flags: MessageFlags.Ephemeral
+                    }).catch(() => {});
+                }
+                if (interaction.guild) {
+                    await notifyGuildBeforeLeaving(
+                        interaction.guild,
+                        createBlueEmbed({
+                            title: `${emojis.negative} Servidor Banido`,
+                            description: `Este servidor está banido de usar este bot. O bot sairá automaticamente.`,
+                            timestamp: true
+                        })
+                    );
+                    await interaction.guild.leave().catch(() => {});
+                }
+            } catch (err) {
+                console.error('Erro ao tratar servidor banido na interação:', err.message);
+            }
+            return;
+        }
+
+        // Autocomplete
+        if (interaction.isAutocomplete()) {
+            const command = interaction.client.commands.get(interaction.commandName);
+            if (command && typeof command.autocomplete === 'function') {
+                try {
+                    await command.autocomplete(interaction);
+                } catch (err) {
+                    console.error(`Erro no autocomplete de ${interaction.commandName}:`, err);
+                }
+            }
+            return;
+        }
+
         // Comandos slash
         if (interaction.isChatInputCommand()) {
             const command = interaction.client.commands.get(interaction.commandName);
 
             if (!command) {
                 console.error(`Comando ${interaction.commandName} não encontrado`);
-                // Responde para evitar timeout no cliente
                 return interaction.reply({
                     content: `${emojis.negative} Comando não registrado. Tente novamente mais tarde.`,
                     flags: MessageFlags.Ephemeral
@@ -23,7 +63,6 @@ module.exports = {
 
             try {
                 await command.execute(interaction);
-                // Se o comando não respondeu nem deferiu, envia fallback para evitar timeout silencioso
                 if (!interaction.replied && !interaction.deferred) {
                     await interaction.reply({
                         content: `${emojis.negative} O comando não respondeu a tempo. Tente novamente.`,
@@ -32,12 +71,11 @@ module.exports = {
                 }
             } catch (error) {
                 console.error(`Erro ao executar comando ${interaction.commandName}:`, error);
-                
-                // Só tenta responder se a interação ainda é válida
+
                 try {
-                    const errorMessage = { 
-                        content: `${emojis.negative} Ocorreu um erro ao executar este comando.`, 
-                        flags: MessageFlags.Ephemeral 
+                    const errorMessage = {
+                        content: `${emojis.negative} Ocorreu um erro ao executar este comando.`,
+                        flags: MessageFlags.Ephemeral
                     };
 
                     if (interaction.replied || interaction.deferred) {
@@ -46,7 +84,6 @@ module.exports = {
                         await interaction.reply(errorMessage);
                     }
                 } catch (replyError) {
-                    // Interação expirou ou já foi respondida, apenas loga
                     console.error('Não foi possível responder ao erro:', replyError.message);
                 }
             }
@@ -54,16 +91,14 @@ module.exports = {
         // Botões e Select Menus
         else if (interaction.isButton() || interaction.isStringSelectMenu()) {
             const type = interaction.isButton() ? 'botão' : 'select menu';
-            console.log(`🔘 Interação de ${type} detectada: ${interaction.customId}`);
-            
+
             if (!interaction.customId) {
                 console.error('❌ Interação sem customId!');
                 return;
             }
-            
+
             try {
                 await handleButton(interaction);
-                // Se não houve resposta/defer, envia fallback para evitar timeout
                 if (!interaction.replied && !interaction.deferred) {
                     console.log(`⚠️ ${type} não respondeu, enviando fallback - CustomId: ${interaction.customId}`);
                     await interaction.reply({
@@ -72,13 +107,12 @@ module.exports = {
                     }).catch(() => {});
                 }
             } catch (error) {
-                console.error(`❌ Erro ao processar ${type}:`, error);
-                
-                // Só tenta responder se a interação ainda é válida
+                console.error(`❌ Erro ao processar ${type} (${interaction.customId}):`, error);
+
                 try {
-                    const errorMessage = { 
-                        content: `${emojis.negative} Ocorreu um erro ao processar esta ação.`, 
-                        flags: MessageFlags.Ephemeral 
+                    const errorMessage = {
+                        content: `${emojis.negative} Ocorreu um erro ao processar esta ação.`,
+                        flags: MessageFlags.Ephemeral
                     };
 
                     if (interaction.replied || interaction.deferred) {
@@ -87,7 +121,6 @@ module.exports = {
                         await interaction.reply(errorMessage);
                     }
                 } catch (replyError) {
-                    // Interação expirou ou já foi respondida, apenas loga
                     console.error('Não foi possível responder ao erro:', replyError.message);
                 }
             }

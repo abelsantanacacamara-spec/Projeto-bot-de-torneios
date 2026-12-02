@@ -2,7 +2,12 @@
 const { getEmojis } = require('./emojis');
 const { EmbedBuilder } = require('discord.js');
 
-function createEmbed(title, description, color = 0xFF0000, client = null) {
+// Cor azul padrão para todos os embeds do bot
+const BLUE_COLOR = 0x0099FF;
+// Alias mantido para compatibilidade com módulos existentes
+const RED_COLOR = BLUE_COLOR;
+
+function createEmbed(title, description, color = BLUE_COLOR, client = null) {
     const embed = {
         color: color,
         title: title,
@@ -10,7 +15,6 @@ function createEmbed(title, description, color = 0xFF0000, client = null) {
         timestamp: new Date().toISOString()
     };
 
-    // Armazena o client no embed para uso posterior
     if (client) {
         embed._client = client;
     }
@@ -22,37 +26,40 @@ function getEmbedEmojis(embed) {
     return getEmojis(embed._client);
 }
 
-// Helper para obter emojis de uma interação
 function getInteractionEmojis(interaction) {
     return getEmojis(interaction.client);
 }
 
-// Cor vermelha padrão para todos os embeds
-const RED_COLOR = 0xFF0000;
-
 /**
- * Cria um embed vermelho padrão
+ * Cria um embed azul padrão (cor base do bot)
  * @param {Object} options - Opções do embed
  * @returns {EmbedBuilder}
  */
-function createRedEmbed(options = {}) {
+function createBlueEmbed(options = {}) {
     const embed = new EmbedBuilder()
-        .setColor(RED_COLOR);
+        .setColor(options.color || BLUE_COLOR);
 
-    if (options.title) embed.setTitle(options.title);
-    if (options.description) embed.setDescription(options.description);
+    if (options.title) embed.setTitle(String(options.title).slice(0, 256));
+    if (options.description) embed.setDescription(String(options.description).slice(0, 4096));
     if (options.footer) embed.setFooter(options.footer);
     if (options.thumbnail) embed.setThumbnail(options.thumbnail);
     if (options.image) embed.setImage(options.image);
     if (options.timestamp) embed.setTimestamp();
-    if (options.fields) {
-        options.fields.forEach(field => {
-            embed.addFields(field);
+    if (Array.isArray(options.fields) && options.fields.length > 0) {
+        options.fields.slice(0, 25).forEach(field => {
+            embed.addFields({
+                name: String(field.name || '\u200B').slice(0, 256),
+                value: String(field.value || '\u200B').slice(0, 1024),
+                inline: Boolean(field.inline)
+            });
         });
     }
 
     return embed;
 }
+
+// Alias mantido para compatibilidade retroativa
+const createRedEmbed = createBlueEmbed;
 
 /**
  * Cria um embed de erro
@@ -62,7 +69,7 @@ function createRedEmbed(options = {}) {
  */
 function createErrorEmbed(message, client = null) {
     const emojis = client ? getEmojis(client) : { negative: '❌' };
-    return createRedEmbed({
+    return createBlueEmbed({
         title: `${emojis.negative} Erro`,
         description: message
     });
@@ -76,16 +83,18 @@ function createErrorEmbed(message, client = null) {
  */
 function createSuccessEmbed(message, client = null) {
     const emojis = client ? getEmojis(client) : { positive: '✅' };
-    return createRedEmbed({
+    return createBlueEmbed({
         title: `${emojis.positive} Sucesso`,
         description: message
     });
 }
 
 module.exports = {
+    createBlueEmbed,
     createRedEmbed,
     createErrorEmbed,
     createSuccessEmbed,
+    BLUE_COLOR,
     RED_COLOR,
     createEmbed,
     getEmbedEmojis,

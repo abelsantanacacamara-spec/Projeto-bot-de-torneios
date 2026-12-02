@@ -1,6 +1,6 @@
-const { SlashCommandBuilder, MessageFlags, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const { getTournamentById, updateTournament, getRunningTournamentByGuild } = require('../utils/database');
-const { createErrorEmbed, createRedEmbed, createSuccessEmbed } = require('../utils/embeds');
+const { SlashCommandBuilder, MessageFlags } = require('discord.js');
+const { getTournamentById, updateTournament, getRunningTournamentByGuild, isOwnerOrAuthorized } = require('../utils/database');
+const { createErrorEmbed, createBlueEmbed } = require('../utils/embeds');
 const { getEmojis } = require('../utils/emojis');
 const { updateSimulatorPanel } = require('../systems/tournament/manager');
 const { getGuildLanguage } = require('../utils/lang');
@@ -54,8 +54,8 @@ module.exports = {
                 });
             }
 
-            const OWNER_ID = process.env.OWNER_ID || '1339336477661724674';
-            if (interaction.user.id !== simulator.creator_id && interaction.user.id !== OWNER_ID) {
+            const isAuthorized = interaction.user.id === simulator.creator_id || await isOwnerOrAuthorized(interaction.user.id);
+            if (!isAuthorized) {
                 return interaction.editReply({
                     embeds: [createErrorEmbed(`${emojis.negative} ${t(lang, 'only_creator_alter')}`)]
                 });
@@ -87,7 +87,7 @@ module.exports = {
             for (const match of bracketData.matches) {
                 if (match.status === 'completed') continue;
 
-                const indexTeam1 = match.team1.indexOf(jogadorSair.id);
+                const indexTeam1 = Array.isArray(match.team1) ? match.team1.indexOf(jogadorSair.id) : -1;
                 if (indexTeam1 !== -1) {
                     match.team1[indexTeam1] = jogadorEntrar.id;
                     substituicaoFeita = true;
@@ -96,7 +96,7 @@ module.exports = {
                     break;
                 }
 
-                const indexTeam2 = match.team2.indexOf(jogadorSair.id);
+                const indexTeam2 = Array.isArray(match.team2) ? match.team2.indexOf(jogadorSair.id) : -1;
                 if (indexTeam2 !== -1) {
                     match.team2[indexTeam2] = jogadorEntrar.id;
                     substituicaoFeita = true;
@@ -130,9 +130,10 @@ module.exports = {
                 teams_data: teamsData
             });
 
-            if (matchEncontrada && matchEncontrada.channel_id) {
+            const matchChannelId = matchEncontrada ? (matchEncontrada.channelId || matchEncontrada.channel_id) : null;
+            if (matchChannelId) {
                 try {
-                    const matchChannel = interaction.guild.channels.cache.get(matchEncontrada.channel_id);
+                    const matchChannel = interaction.guild.channels.cache.get(matchChannelId);
                     if (matchChannel) {
                         await matchChannel.permissionOverwrites.delete(jogadorSair.id).catch(() => {});
 
@@ -142,19 +143,18 @@ module.exports = {
                         });
 
                         await matchChannel.send({
-                            embeds: [createRedEmbed({
+                            embeds: [createBlueEmbed({
                                 title: `${emojis.alerta} ${t(lang, 'player_substitution_title')}`,
                                 description: t(lang, 'player_substitution_desc', { removed: jogadorSair.toString(), added: jogadorEntrar.toString() }),
                                 timestamp: true
                             })]
                         });
 
-                        // Atualiza o embed principal da partida com os novos jogadores
                         const messages = await matchChannel.messages.fetch({ limit: 20 });
-                        const matchMessage = messages.find(m => 
-                            m.author.bot && 
-                            m.embeds.length > 0 && 
-                            m.embeds[0].title?.includes('Partida') &&
+                        const matchMessage = messages.find(m =>
+                            m.author.bot &&
+                            m.embeds.length > 0 &&
+                            (m.embeds[0].title?.toLowerCase().includes('partida') || m.embeds[0].title?.toLowerCase().includes('match')) &&
                             m.components.length > 0
                         );
 
@@ -162,14 +162,14 @@ module.exports = {
                             const team1Mentions = matchEncontrada.team1.map(id => `<@${id}>`).join(', ');
                             const team2Mentions = matchEncontrada.team2.map(id => `<@${id}>`).join(', ');
 
-                            const updatedMatchEmbed = createRedEmbed({
-                                title: `${emojis.raiopixel} Partida`,
+                            const updatedMatchEmbed = createBlueEmbed({
+                                title: `${emojis.raiopixel} ${t(lang, 'match_title')}`,
                                 fields: [
-                                    { name: 'Time 1', value: team1Mentions, inline: true },
-                                    { name: 'VS', value: emojis.raiopixel, inline: true },
-                                    { name: 'Time 2', value: team2Mentions, inline: true }
+                                    { name: t(lang, 'match_team1'), value: team1Mentions, inline: true },
+                                    { name: t(lang, 'match_vs'), value: emojis.raiopixel, inline: true },
+                                    { name: t(lang, 'match_team2'), value: team2Mentions, inline: true }
                                 ],
-                                description: 'Boa sorte! O criador do simulador declarará o vencedor.\n\n*Mencione o criador ou digite "Kaori" se precisar de ajuda!*',
+                                description: t(lang, 'match_description'),
                                 timestamp: true
                             });
 
@@ -184,13 +184,12 @@ module.exports = {
                 }
             }
 
-            // Atualiza o painel principal do simulador
             await updateSimulatorPanel(interaction.client, simulator.id);
 
             const roundName = getRoundName(matchEncontrada.round, bracketData.totalRounds);
 
             await interaction.editReply({
-                embeds: [createRedEmbed({
+                embeds: [createBlueEmbed({
                     title: `${emojis.positive} ${t(lang, 'player_substituted_title')}`,
                     description: t(lang, 'player_substituted_desc', { removed: jogadorSair.toString(), added: jogadorEntrar.toString(), match: `${roundName} - ${matchEncontrada.id}`, team: timeEncontrado }),
                     footer: { text: t(lang, 'tournament_footer', { game: simulator.jogo, mode: simulator.mode }) },

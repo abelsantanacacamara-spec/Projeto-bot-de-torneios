@@ -1,5 +1,5 @@
 const { Events } = require('discord.js');
-const { getTournamentById, getAllTournaments } = require('../utils/database');
+const { getAllTournaments, readConfig } = require('../utils/database');
 const kaoriAssistant = require('../systems/kaori/assistant');
 
 module.exports = {
@@ -8,14 +8,13 @@ module.exports = {
         if (message.author.bot) return;
         if (!message.guild) return;
 
-        // Verificar se a IA está ativa no servidor
-        const { readConfig } = require('../utils/database');
+        // Verificar se a IA está ativa no servidor (padrão desativado: só ativa quando === true)
         const aiConfig = await readConfig('ai_enabled_guilds', {});
-        if (aiConfig[message.guild.id] === false) return;
+        if (aiConfig[message.guild.id] !== true) return;
 
         if (message.mentions.everyone) return;
         if (message.mentions.roles.size > 0) return;
-        
+
         const botMention = `<@${message.client.user.id}>`;
         const botMentionNick = `<@!${message.client.user.id}>`;
         const mentionsBot = message.content.includes(botMention) || message.content.includes(botMentionNick);
@@ -35,10 +34,12 @@ module.exports = {
             let matchingMatch = null;
 
             for (const tournament of tournaments) {
-                if (!tournament.bracketData || !tournament.bracketData.matches) continue;
+                if (tournament.state !== 'running') continue;
+                const bracketData = tournament.bracket_data || tournament.bracketData;
+                if (!bracketData || !Array.isArray(bracketData.matches)) continue;
 
-                for (const match of tournament.bracketData.matches) {
-                    if (match.channelId === message.channel.id) {
+                for (const match of bracketData.matches) {
+                    if (match.channelId === message.channel.id && match.status !== 'completed') {
                         matchingTournament = tournament;
                         matchingMatch = match;
                         break;
@@ -49,15 +50,15 @@ module.exports = {
 
             if (!matchingTournament || !matchingMatch) return;
 
-            const creatorId = matchingTournament.creatorId;
+            const creatorId = matchingTournament.creator_id || matchingTournament.creatorId;
             if (!creatorId) return;
-            
+
             if (kaoriAssistant.detectMatchInProgress(lowerContent)) {
                 kaoriAssistant.pauseKaoriForChannel(message.channel.id, 5 * 60 * 1000);
                 await message.reply('ok, ainda jogando. avisa quando acabar');
                 return;
             }
-            
+
             const pending = kaoriAssistant.pendingConfirmations.get(message.channel.id);
             if (pending) {
                 const autoConfirmation = kaoriAssistant.checkMessageForAutoConfirmation(message, message.channel.id);
@@ -70,7 +71,7 @@ module.exports = {
                     return;
                 }
             }
-            
+
             const isCreator = message.author.id === creatorId;
             const mentionsCreator = creatorId ? message.mentions.users.has(creatorId) : false;
             const mentionsKaoriInMatch = lowerContent.includes('kaori') || lowerContent.includes('@kaori') || mentionsBot;
@@ -95,7 +96,6 @@ module.exports = {
             if (!isCreator) {
                 kaoriAssistant.startInactivityTimer(message.channel.id, message.channel, matchingMatch, creatorId);
             }
-
         } catch (error) {
             console.error('Erro no messageCreate (Kaori):', error);
         }

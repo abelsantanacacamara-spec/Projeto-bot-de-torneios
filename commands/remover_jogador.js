@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
-const { getTournamentById, updateTournament, getOpenTournamentByChannel, getRunningTournamentByGuild } = require('../utils/database');
-const { createErrorEmbed, createRedEmbed } = require('../utils/embeds');
+const { getTournamentById, updateTournament, getOpenTournamentByChannel, getRunningTournamentByGuild, isOwnerOrAuthorized } = require('../utils/database');
+const { createErrorEmbed, createBlueEmbed } = require('../utils/embeds');
 const { updateSimulatorPanel } = require('../systems/tournament/manager');
 const { getEmojis } = require('../utils/emojis');
 const { getGuildLanguage } = require('../utils/lang');
@@ -47,8 +47,8 @@ module.exports = {
                 });
             }
 
-            const OWNER_ID = process.env.OWNER_ID || '1339336477661724674';
-            if (interaction.user.id !== simulator.creator_id && interaction.user.id !== OWNER_ID) {
+            const isAuthorized = interaction.user.id === simulator.creator_id || await isOwnerOrAuthorized(interaction.user.id);
+            if (!isAuthorized) {
                 return interaction.editReply({
                     embeds: [createErrorEmbed(`${emojis.negative} ${t(lang, 'only_creator_remove')}`)]
                 });
@@ -99,7 +99,7 @@ module.exports = {
                 for (const match of simulator.bracket_data.matches) {
                     if (match.status === 'completed') continue;
 
-                    const indexTeam1 = match.team1.indexOf(jogadorRemover.id);
+                    const indexTeam1 = Array.isArray(match.team1) ? match.team1.indexOf(jogadorRemover.id) : -1;
                     if (indexTeam1 !== -1) {
                         if (jogadorSubstituto) {
                             match.team1[indexTeam1] = jogadorSubstituto.id;
@@ -108,7 +108,7 @@ module.exports = {
                         }
                     }
 
-                    const indexTeam2 = match.team2.indexOf(jogadorRemover.id);
+                    const indexTeam2 = Array.isArray(match.team2) ? match.team2.indexOf(jogadorRemover.id) : -1;
                     if (indexTeam2 !== -1) {
                         if (jogadorSubstituto) {
                             match.team2[indexTeam2] = jogadorSubstituto.id;
@@ -151,7 +151,7 @@ module.exports = {
             await updateSimulatorPanel(interaction.client, simulator.id);
 
             await interaction.editReply({
-                embeds: [createRedEmbed({
+                embeds: [createBlueEmbed({
                     title: `${emojis.positive} ${t(lang, 'player_removed_title')}`,
                     description: description,
                     footer: { text: t(lang, 'simulator_footer', { game: simulator.jogo, mode: simulator.mode }) },

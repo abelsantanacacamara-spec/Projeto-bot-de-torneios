@@ -421,52 +421,58 @@ async function giveVictoryByKaori(channel, confirmationData) {
     try {
         const { getTournamentById, updateTournament } = require('../../utils/database');
         const { advanceWinner } = require('../tournament/bracket');
-        const { EmbedBuilder } = require('discord.js');
+        const { getEmojis } = require('../../utils/emojis');
+        const { BLUE_COLOR } = require('../../utils/embeds');
+        const { checkRoundComplete, withSimulatorLock, disableMatchMessageButtons } = require('../../handlers/buttonHandler');
 
-        const simulator = await getTournamentById(confirmationData.simulatorId);
-        if (!simulator || !simulator.bracket_data) return;
+        const emojis = getEmojis(channel.client);
 
-        const match = simulator.bracket_data.matches.find(m => m.id === confirmationData.matchId);
-        if (!match || match.status === 'completed') return;
+        await withSimulatorLock(confirmationData.simulatorId, async () => {
+            const simulator = await getTournamentById(confirmationData.simulatorId);
+            if (!simulator || simulator.state !== 'running' || !simulator.bracket_data) return;
 
-        const result = advanceWinner(simulator.bracket_data, confirmationData.matchId, confirmationData.winnerTeam);
+            const match = simulator.bracket_data.matches.find(m => m.id === confirmationData.matchId);
+            if (!match || match.status === 'completed') return;
 
-        await updateTournament(confirmationData.simulatorId, { bracket_data: result.bracketData });
+            const result = advanceWinner(simulator.bracket_data, confirmationData.matchId, confirmationData.winnerTeam);
+            if (result.alreadyCompleted) return;
 
-        const winnerMentions = confirmationData.winnerTeam.map(id => `<@${id}>`).join(', ');
-        const loserMentions = confirmationData.loserTeam.map(id => `<@${id}>`).join(', ');
+            await updateTournament(confirmationData.simulatorId, { bracket_data: result.bracketData });
+            simulator.bracket_data = result.bracketData;
 
-        const victoryMessage = confirmationData.isWO 
-            ? `ok, vitória pro ${winnerMentions}. adversário não contestou. registrado`
-            : `beleza, ${winnerMentions} ganhou. registrado, bye`;
+            await disableMatchMessageButtons(channel, match.messageId);
 
-        await channel.send(victoryMessage);
-        
-        try {
-            const victoryEmbed = new EmbedBuilder()
-                .setColor(0x00FF00)
-                .setTitle(`${emojis.trofeupixel} Partida Finalizada!`)
-                .setDescription(`**Vencedor:** ${winnerMentions}\n\n**Perdedor:** ${loserMentions}`)
-                .addFields(
-                    { name: `${emojis.raiopixel} Status`, value: confirmationData.isWO ? `${emojis.alerta} W.O. - Adversário não compareceu` : `${emojis.positive} Vitória confirmada pelo adversário`, inline: false }
-                )
-                .setFooter({ text: `${emojis.friendship} Resultado registrado pela Kaori ♡` })
-                .setTimestamp();
-            
-            await channel.send({ embeds: [victoryEmbed] });
-        } catch (embedError) {
-            console.error('Erro ao enviar embed de vitória:', embedError);
-        }
+            const winnerMentions = confirmationData.winnerTeam.map(id => `<@${id}>`).join(', ');
+            const loserMentions = confirmationData.loserTeam.map(id => `<@${id}>`).join(', ');
 
-        pendingConfirmations.delete(channel.id);
-        messageWatchers.delete(channel.id);
-        clearInactivityTimer(channel.id);
+            const victoryMessage = confirmationData.isWO
+                ? `ok, vitória pro ${winnerMentions}. adversário não contestou. registrado`
+                : `beleza, ${winnerMentions} ganhou. registrado, bye`;
 
-        const { checkRoundComplete } = require('../../handlers/buttonHandler');
-        if (typeof checkRoundComplete === 'function') {
-            await checkRoundComplete({ guild: channel.guild, channel }, simulator, result);
-        }
+            await channel.send(victoryMessage);
 
+            try {
+                const victoryEmbed = new EmbedBuilder()
+                    .setColor(BLUE_COLOR)
+                    .setTitle(`${emojis.trofeupixel} Partida Finalizada!`)
+                    .setDescription(`**Vencedor:** ${winnerMentions}\n\n**Perdedor:** ${loserMentions}`)
+                    .addFields(
+                        { name: `${emojis.raiopixel} Status`, value: confirmationData.isWO ? `${emojis.alerta} W.O. - Adversário não compareceu` : `${emojis.positive} Vitória confirmada pelo adversário`, inline: false }
+                    )
+                    .setFooter({ text: `${emojis.friendship || emojis.positive} Resultado registrado pela Kaori ♡` })
+                    .setTimestamp();
+
+                await channel.send({ embeds: [victoryEmbed] });
+            } catch (embedError) {
+                console.error('Erro ao enviar embed de vitória:', embedError);
+            }
+
+            cleanupChannelState(channel.id);
+
+            if (typeof checkRoundComplete === 'function') {
+                await checkRoundComplete({ guild: channel.guild, guildId: channel.guild.id, channel }, simulator, result);
+            }
+        });
     } catch (error) {
         console.error('Erro ao dar vitória pela Kaori:', error);
     }
@@ -633,6 +639,13 @@ function clearInactivityTimer(channelId) {
     }
 }
 
+function cleanupChannelState(channelId) {
+    clearInactivityTimer(channelId);
+    pendingConfirmations.delete(channelId);
+    messageWatchers.delete(channelId);
+    channelPausedUntil.delete(channelId);
+}
+
 function isMatchChannel(channel) {
     if (!channel || !channel.name) return false;
     const name = channel.name.toLowerCase();
@@ -709,6 +722,7 @@ module.exports = {
     startInactivityTimer,
     resetInactivityTimer,
     clearInactivityTimer,
+    cleanupChannelState,
     isMatchChannel,
     detectVictoryClaim,
     detectConfirmation,

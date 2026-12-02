@@ -1,6 +1,6 @@
 // simulador4v4.js - Comando para criar simulador 4v4
 const { SlashCommandBuilder, MessageFlags } = require('discord.js');
-const { readConfig, isUserBanned, isUserBannedInGuild } = require('../utils/database');
+const { readConfig, isUserBanned, isUserBannedInGuild, isOwnerOrAuthorized } = require('../utils/database');
 const { createErrorEmbed, createSuccessEmbed, createRedEmbed } = require('../utils/embeds');
 const { createSimulator } = require('../systems/tournament/manager');
 const { getEmojis } = require('../utils/emojis');
@@ -116,7 +116,7 @@ module.exports = {
         }
 
         const hasRole = interaction.member.roles.cache.has(simuCreatorRole);
-        if (!hasRole && interaction.user.id !== process.env.OWNER_ID) {
+        if (!hasRole && !(await isOwnerOrAuthorized(interaction.user.id))) {
             return interaction.reply({
                 embeds: [createErrorEmbed(`${emojis.negative} ${t(lang, 'no_permission_create_simu')}`)],
                 flags: MessageFlags.Ephemeral
@@ -139,12 +139,15 @@ module.exports = {
             });
 
             // Remove a resposta do defer já que o painel é a confirmação
-            await interaction.deleteReply();
+            await interaction.deleteReply().catch(() => {});
         } catch (error) {
             console.error('Erro ao criar simulador:', error);
+            const msg = error.message && error.message.includes('permissão')
+                ? error.message
+                : t(lang, 'error_create_simulator');
             await interaction.editReply({
-                embeds: [createErrorEmbed(`${emojis.negative} ${t(lang, 'error_create_simulator')}`)]
-            });
+                embeds: [createErrorEmbed(`${emojis.negative} ${msg}`)]
+            }).catch(() => {});
         }
     }
 };

@@ -1,6 +1,6 @@
-const { SlashCommandBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, EmbedBuilder } = require('discord.js');
-const { getPlayer, removeCoins, addItemToInventory, equipItem, getShopCatalog } = require('../utils/database');
-const { createRedEmbed, createErrorEmbed, createSuccessEmbed } = require('../utils/embeds');
+const { SlashCommandBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
+const { getPlayer, removeCoins, addItemToInventory, equipItem, getShopCatalog, isOwnerOrAuthorized } = require('../utils/database');
+const { createBlueEmbed, createErrorEmbed, BLUE_COLOR } = require('../utils/embeds');
 const { getEmojis } = require('../utils/emojis');
 
 const RARITY_COLORS = {
@@ -93,7 +93,7 @@ async function handleShopView(interaction, emojis) {
     const categoria = interaction.options.getString('categoria');
     const raridade = interaction.options.getString('raridade');
     const catalog = getShopCatalog();
-    const player = await getPlayer(interaction.user.id);
+    const player = (await getPlayer(interaction.user.id)) || { coins: 0, bannersOwned: [], titlesOwned: [], rolesOwned: [] };
     
     let items = [];
     let categoryName = 'Todos os Itens';
@@ -139,7 +139,7 @@ async function handleShopView(interaction, emojis) {
     
     if (pages.length === 0) {
         return interaction.reply({
-            embeds: [createRedEmbed({
+            embeds: [createBlueEmbed({
                 title: `${emojis.fogo} Loja`,
                 description: 'Nenhum item encontrado com esses filtros.',
                 timestamp: true
@@ -151,7 +151,7 @@ async function handleShopView(interaction, emojis) {
     const embed = new EmbedBuilder()
         .setTitle(`${emojis.fogo} Loja - ${categoryName}`)
         .setDescription(pages[0])
-        .setColor(0xDC143C)
+        .setColor(BLUE_COLOR)
         .setFooter({ text: `Página 1/${pages.length} | Use /loja comprar <id> para comprar` })
         .setTimestamp();
     
@@ -226,8 +226,7 @@ async function handlePurchase(interaction, emojis) {
     const catalog = getShopCatalog();
     let player = await getPlayer(interaction.user.id);
     
-    const OWNER_ID = process.env.OWNER_ID || '1339336477661724674';
-    const isOwner = interaction.user.id === OWNER_ID;
+    const isOwner = await isOwnerOrAuthorized(interaction.user.id);
     
     if (!player) {
         player = { coins: 0, bannersOwned: [], titlesOwned: [], rolesOwned: [] };
@@ -344,7 +343,7 @@ async function handleEquip(interaction, emojis) {
 }
 
 async function handleInventory(interaction, emojis) {
-    const player = await getPlayer(interaction.user.id);
+    const player = (await getPlayer(interaction.user.id)) || { coins: 0, bannersOwned: [], titlesOwned: [], rolesOwned: [] };
     const catalog = getShopCatalog();
     
     let description = `**Suas moedas:** 🪙 ${player.coins || 0}\n\n`;

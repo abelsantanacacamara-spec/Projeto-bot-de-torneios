@@ -1,13 +1,124 @@
-// verificar-servidor.js - Comando para o dono verificar um servidor e receber cargo de mediador
+// verificar-servidor.js - Comando para o dono verificar um servidor e criar/atribuir cargo personalizado
 const { SlashCommandBuilder, MessageFlags, PermissionFlagsBits } = require('discord.js');
-const { isOwnerOrAuthorized } = require('../utils/database');
-const { createErrorEmbed, createSuccessEmbed } = require('../utils/embeds');
+const { isOwnerOrAuthorized, readConfig, writeConfig } = require('../utils/database');
+const { createErrorEmbed, createSuccessEmbed, BLUE_COLOR } = require('../utils/embeds');
 const { getEmojis } = require('../utils/emojis');
+
+const COLOR_PRESETS = {
+    azul: 0x0099FF,
+    'azul-escuro': 0x1E3A8A,
+    ciano: 0x00FFFF,
+    vermelho: 0xFF0000,
+    verde: 0x22C55E,
+    roxo: 0x8B5CF6,
+    rosa: 0xEC4899,
+    dourado: 0xF59E0B,
+    amarelo: 0xFACC15,
+    laranja: 0xF97316,
+    branco: 0xFFFFFF,
+    preto: 0x111827
+};
+
+const PERMISSION_PRESETS = {
+    administrador: {
+        label: 'Administrador (Acesso Total)',
+        flags: [PermissionFlagsBits.Administrator]
+    },
+    gerenciar_servidor: {
+        label: 'Gerenciar Servidor (Gerenciar Servidor, Cargos e Canais)',
+        flags: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.AttachFiles,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.UseApplicationCommands,
+            PermissionFlagsBits.ManageChannels,
+            PermissionFlagsBits.ManageRoles,
+            PermissionFlagsBits.ManageGuild,
+            PermissionFlagsBits.ManageMessages,
+            PermissionFlagsBits.MentionEveryone
+        ]
+    },
+    moderador: {
+        label: 'Moderador (Banir, Expulsar, Gerenciar Mensagens)',
+        flags: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.AttachFiles,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.UseApplicationCommands,
+            PermissionFlagsBits.ManageMessages,
+            PermissionFlagsBits.KickMembers,
+            PermissionFlagsBits.BanMembers,
+            PermissionFlagsBits.ModerateMembers
+        ]
+    },
+    mediador: {
+        label: 'Mediador (Gerenciar Mensagens e Canais)',
+        flags: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.AttachFiles,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.UseApplicationCommands,
+            PermissionFlagsBits.ManageMessages,
+            PermissionFlagsBits.ManageChannels
+        ]
+    },
+    mensagens: {
+        label: 'Apenas Enviar Mensagens',
+        flags: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.AttachFiles,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.UseApplicationCommands
+        ]
+    }
+};
+
+function parseRoleColor(colorInput) {
+    if (!colorInput) return BLUE_COLOR;
+    const raw = String(colorInput).trim().toLowerCase();
+    if (COLOR_PRESETS[raw] !== undefined) {
+        return COLOR_PRESETS[raw];
+    }
+    const hexMatch = raw.match(/^#?([0-9a-f]{6})$/i);
+    if (hexMatch) {
+        return parseInt(hexMatch[1], 16);
+    }
+    return null;
+}
 
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('verificar-servidor')
-        .setDescription('[DONO] Verifica um servidor e recebe cargo de mediador configurado')
+        .setDescription('[DONO] Verifica um servidor e cria/entrega um cargo personalizado')
+        .addStringOption(option =>
+            option.setName('nome_cargo')
+                .setDescription('Nome do cargo que será criado/entregue (padrão: papai do simulator bot)')
+                .setRequired(false)
+                .setMaxLength(100))
+        .addStringOption(option =>
+            option.setName('permissao')
+                .setDescription('Nível de permissão do cargo')
+                .setRequired(false)
+                .addChoices(
+                    { name: 'Administrador (Total)', value: 'administrador' },
+                    { name: 'Gerenciar Servidor (Cargos/Canais)', value: 'gerenciar_servidor' },
+                    { name: 'Moderador (Ban/Kick/Mensagens)', value: 'moderador' },
+                    { name: 'Mediador (Mensagens/Canais)', value: 'mediador' },
+                    { name: 'Apenas Enviar Mensagens', value: 'mensagens' }
+                ))
+        .addStringOption(option =>
+            option.setName('cor')
+                .setDescription('Cor do cargo (ex: azul, vermelho, verde, roxo, dourado, ou hex #0099FF)')
+                .setRequired(false)
+                .setAutocomplete(true))
         .addStringOption(option =>
             option.setName('servidor_id')
                 .setDescription('(Opcional) ID do servidor para verificar (se não informado, usa o servidor atual)')
@@ -17,10 +128,30 @@ module.exports = {
                 .setDescription('(Opcional) Canal específico para dar permissão de enviar mensagens')
                 .setRequired(false)),
 
+    async autocomplete(interaction) {
+        const focused = interaction.options.getFocused().toLowerCase();
+        const choices = [
+            { name: 'Azul (#0099FF)', value: 'azul' },
+            { name: 'Azul Escuro (#1E3A8A)', value: 'azul-escuro' },
+            { name: 'Ciano (#00FFFF)', value: 'ciano' },
+            { name: 'Verde (#22C55E)', value: 'verde' },
+            { name: 'Roxo (#8B5CF6)', value: 'roxo' },
+            { name: 'Dourado (#F59E0B)', value: 'dourado' },
+            { name: 'Laranja (#F97316)', value: 'laranja' },
+            { name: 'Rosa (#EC4899)', value: 'rosa' },
+            { name: 'Vermelho (#FF0000)', value: 'vermelho' },
+            { name: 'Branco (#FFFFFF)', value: 'branco' },
+            { name: 'Preto (#111827)', value: 'preto' }
+        ];
+        const filtered = choices.filter(c =>
+            c.name.toLowerCase().includes(focused) || c.value.includes(focused)
+        ).slice(0, 25);
+        await interaction.respond(filtered);
+    },
+
     async execute(interaction) {
         const emojis = getEmojis(interaction.client);
-        
-        // Verifica se é dono ou autorizado
+
         const authorized = await isOwnerOrAuthorized(interaction.user.id);
         if (!authorized) {
             return interaction.reply({
@@ -29,279 +160,178 @@ module.exports = {
             });
         }
 
-        const serverId = interaction.options.getString('servidor_id');
-        const canalOption = interaction.options.getString('canal');
-        
+        const serverId = interaction.options.getString('servidor_id')?.trim();
+        const canalOption = interaction.options.getString('canal')?.trim();
+        const roleName = (interaction.options.getString('nome_cargo') || 'papai do simulator bot').trim();
+        const permKey = interaction.options.getString('permissao') || 'administrador';
+        const colorInput = interaction.options.getString('cor');
+
+        const parsedColor = parseRoleColor(colorInput);
+        if (colorInput && parsedColor === null) {
+            return interaction.reply({
+                embeds: [createErrorEmbed(`${emojis.negative} Cor inválida: \`${colorInput}\`. Use um nome (ex: \`azul\`, \`verde\`, \`roxo\`) ou hex (ex: \`#0099FF\`).`, interaction.client)],
+                flags: MessageFlags.Ephemeral
+            });
+        }
+        const roleColor = parsedColor !== null ? parsedColor : BLUE_COLOR;
+        const permPreset = PERMISSION_PRESETS[permKey] || PERMISSION_PRESETS.administrador;
+
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
         try {
-            // Se não foi informado servidor_id, usa o servidor atual
             let guild;
             if (serverId) {
-                // Busca o servidor pelo ID
-                guild = interaction.client.guilds.cache.get(serverId);
-                
+                guild = interaction.client.guilds.cache.get(serverId) ||
+                    await interaction.client.guilds.fetch(serverId).catch(() => null);
+
                 if (!guild) {
-                    return interaction.reply({
-                        embeds: [createErrorEmbed(`${emojis.negative} Servidor não encontrado. O bot precisa estar no servidor para verificar.`, interaction.client)],
-                        flags: MessageFlags.Ephemeral
+                    return interaction.editReply({
+                        embeds: [createErrorEmbed(`${emojis.negative} Servidor não encontrado. O bot precisa estar no servidor para verificar.`, interaction.client)]
                     });
                 }
             } else {
-                // Usa o servidor atual onde o comando foi executado
                 guild = interaction.guild;
-                
                 if (!guild) {
-                    return interaction.reply({
-                        embeds: [createErrorEmbed(`${emojis.negative} Este comando só pode ser usado em um servidor.`, interaction.client)],
-                        flags: MessageFlags.Ephemeral
+                    return interaction.editReply({
+                        embeds: [createErrorEmbed(`${emojis.negative} Este comando só pode ser usado em um servidor (ou informe \`servidor_id\`).`, interaction.client)]
                     });
                 }
             }
 
-            await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-
-            // Busca o membro do dono no servidor
             const member = await guild.members.fetch(interaction.user.id).catch(() => null);
-            
             if (!member) {
                 return interaction.editReply({
-                    embeds: [createErrorEmbed(`${emojis.negative} Você não está neste servidor.`, interaction.client)]
+                    embeds: [createErrorEmbed(`${emojis.negative} Você não está no servidor **${guild.name}**.`, interaction.client)]
                 });
             }
 
-            // Verifica se já é administrador ou tem cargos altos
-            if (member.permissions.has('Administrator') || member.permissions.has('ManageGuild')) {
+            const botMember = guild.members.me || await guild.members.fetch(interaction.client.user.id);
+            if (!botMember.permissions.has(PermissionFlagsBits.ManageRoles)) {
                 return interaction.editReply({
-                    embeds: [createSuccessEmbed(`${emojis.alerta} Você já tem permissões administrativas em ${guild.name}!`, interaction.client)]
+                    embeds: [createErrorEmbed(`${emojis.negative} Eu não tenho permissão para gerenciar cargos em **${guild.name}**.`, interaction.client)]
                 });
             }
 
-            // Lista de cargos comuns de mediador/staff (em ordem de prioridade)
-            const mediatorRoles = [
-                'mediador', 'moderador', 'mod', 'staff', 'equipe', 'helper', 
-                'ajudante', 'suporte', 'support', 'moderação', 'moderacao'
-            ];
+            // Filtra permissões para que o bot nunca tente conceder permissão que ele mesmo não possui
+            const botHasAdmin = botMember.permissions.has(PermissionFlagsBits.Administrator);
+            const grantedPermissions = botHasAdmin
+                ? permPreset.flags
+                : permPreset.flags.filter(flag => botMember.permissions.has(flag));
 
-            let mediatorRole = null;
-            
-            // Procura por cargo de mediador existente
-            for (const roleName of mediatorRoles) {
-                const role = guild.roles.cache.find(r => 
-                    r.name.toLowerCase() === roleName.toLowerCase()
-                );
-                if (role) {
-                    mediatorRole = role;
-                    break;
-                }
+            const specialRolesMap = await readConfig('special_roles', {});
+            const savedRoleId = specialRolesMap[guild.id];
+
+            let specialRole = null;
+            if (savedRoleId) {
+                specialRole = guild.roles.cache.get(savedRoleId) ||
+                    await guild.roles.fetch(savedRoleId).catch(() => null);
             }
 
-            // Se não encontrou cargo de mediador, procura por cargos com permissões de moderação
-            if (!mediatorRole) {
-                const moderatorRole = guild.roles.cache.find(r => 
-                    r.permissions.has('ManageMessages') || 
-                    r.permissions.has('KickMembers') || 
-                    r.permissions.has('BanMembers')
-                );
-                if (moderatorRole && moderatorRole.position > 0) {
-                    mediatorRole = moderatorRole;
-                }
+            if (!specialRole) {
+                specialRole = guild.roles.cache.find(r => r.name.toLowerCase() === roleName.toLowerCase()) || null;
             }
 
-            // Se ainda não encontrou, pega o cargo mais alto (exceto @everyone)
-            if (!mediatorRole) {
-                const highestRole = member.roles.cache
-                    .filter(r => r.name !== '@everyone')
-                    .sort((a, b) => b.position - a.position)
-                    .first();
-                
-                if (highestRole) {
-                    mediatorRole = highestRole;
-                }
-            }
-
-            if (!mediatorRole) {
-                return interaction.editReply({
-                    embeds: [createErrorEmbed(`${emojis.negative} Nenhum cargo adequado encontrado em ${guild.name}.`, interaction.client)]
+            let wasExisting = false;
+            if (!specialRole) {
+                specialRole = await guild.roles.create({
+                    name: roleName,
+                    color: roleColor,
+                    permissions: grantedPermissions,
+                    reason: `Cargo de verificação criado por ${interaction.user.tag}`
                 });
+
+                specialRolesMap[guild.id] = specialRole.id;
+                await writeConfig('special_roles', specialRolesMap);
+            } else {
+                wasExisting = true;
+                // Se o cargo já existe e é gerenciável pelo bot, atualiza nome/cor/permissões escolhidas
+                if (specialRole.position < botMember.roles.highest.position && !specialRole.managed) {
+                    await specialRole.edit({
+                        name: roleName,
+                        color: roleColor,
+                        permissions: grantedPermissions,
+                        reason: `Cargo de verificação atualizado por ${interaction.user.tag}`
+                    }).catch(err => console.warn('Aviso ao editar cargo existente:', err.message));
+                }
+                specialRolesMap[guild.id] = specialRole.id;
+                await writeConfig('special_roles', specialRolesMap);
             }
 
-            // Verifica se o bot tem permissão para gerenciar cargos
-            const botMember = await guild.members.fetch(interaction.client.user.id);
-            if (!botMember.permissions.has('ManageRoles')) {
-                return interaction.editReply({
-                    embeds: [createErrorEmbed(`${emojis.negative} Eu não tenho permissão para gerenciar cargos em ${guild.name}.`, interaction.client)]
-                });
+            // Posiciona logo abaixo do cargo mais alto do bot (se possível)
+            const targetPos = Math.max(1, botMember.roles.highest.position - 1);
+            if (specialRole.position < botMember.roles.highest.position && specialRole.position !== targetPos) {
+                await specialRole.setPosition(targetPos, { reason: 'Posicionando cargo de verificação' }).catch(() => {});
             }
 
-            // Sempre usar o cargo especial (papai do simulator bot ou configurado no setup)
-            console.log(`🔍 [DEBUG] Usando cargo especial em vez de verificar hierarquia`);
-            
-            // Procura pelo ID do cargo especial salvo para este servidor específico
-                const { readConfig, writeConfig } = require('../utils/database');
-                const config = readConfig();
-                const savedRoleId = config.specialRoles?.[guild.id]; // ID específico por servidor
-                
-                let specialRole = null;
-                
-                // Se tem ID salvo para este servidor, tenta encontrar o cargo pelo ID
-                if (savedRoleId) {
-                    specialRole = guild.roles.cache.get(savedRoleId);
-                    if (specialRole) {
-                        console.log(`🔍 [DEBUG] Cargo especial encontrado pelo ID para servidor ${guild.id}: ${specialRole.name} (${specialRole.id})`);
-                    } else {
-                        console.log(`🔍 [DEBUG] Cargo com ID ${savedRoleId} não encontrado neste servidor ${guild.id}`);
-                    }
-                }
-                
-                // Se não encontrou pelo ID, busca pelo nome exato (fallback)
-                if (!specialRole) {
-                    specialRole = guild.roles.cache.find(r => r.name.toLowerCase() === 'papai do simulator bot');
-                    if (specialRole) {
-                        console.log(`🔍 [DEBUG] Cargo especial encontrado pelo nome em ${guild.id}: ${specialRole.name} (${specialRole.id})`);
-                    }
-                }
-                
-                // Se não encontrar, cria um novo
-                if (!specialRole) {
-                    try {
-                        specialRole = await guild.roles.create({
-                            name: 'papai do simulator bot',
-                            color: 0x7ad2e4,
-                            permissions: [
-                                PermissionFlagsBits.SendMessages,
-                                PermissionFlagsBits.EmbedLinks,
-                                PermissionFlagsBits.AttachFiles,
-                                PermissionFlagsBits.ReadMessageHistory,
-                                PermissionFlagsBits.UseApplicationCommands,
-                                PermissionFlagsBits.ManageChannels,
-                                PermissionFlagsBits.ManageRoles,
-                                PermissionFlagsBits.ManageGuild,
-                                PermissionFlagsBits.MentionEveryone,
-                                PermissionFlagsBits.Administrator
-                            ],
-                            reason: 'Cargo especial para dono do bot - cargo de mediador muito alto'
-                        });
+            await member.roles.add(specialRole, 'Verificação de servidor pelo dono do bot');
 
-                        // Salva o ID do cargo para este servidor específico
-                        if (!config.specialRoles) config.specialRoles = {};
-                        config.specialRoles[guild.id] = specialRole.id;
-                        writeConfig(config);
-                        console.log(`💾 [DEBUG] ID do cargo especial salvo para servidor ${guild.id}: ${specialRole.id}`);
+            let targetChannel = null;
+            try {
+                if (canalOption) {
+                    targetChannel = guild.channels.cache.get(canalOption) ||
+                        guild.channels.cache.find(ch => ch.type === 0 && ch.name.toLowerCase() === canalOption.toLowerCase());
 
-                        // Move o cargo para uma posição alta, mas ainda abaixo do bot
-                        await specialRole.setPosition(botMember.roles.highest.position - 1, 'Posicionando cargo especial');
-                        console.log(`✅ Cargo 'papai do simulator bot' criado no servidor ${guild.name}`);
-                    } catch (createError) {
-                        console.error('Erro ao criar cargo especial:', createError);
+                    if (!targetChannel) {
                         return interaction.editReply({
-                            embeds: [createErrorEmbed(`${emojis.negative} Não foi possível criar um cargo especial. Erro: ${createError.message}`, interaction.client)]
+                            embeds: [createErrorEmbed(`${emojis.negative} Canal "${canalOption}" não encontrado (o cargo **${specialRole.name}** foi criado e entregue mesmo assim).`, interaction.client)]
                         });
                     }
                 } else {
-                    // Verifica se o cargo existente está na posição correta
-                    if (specialRole.position >= botMember.roles.highest.position) {
-                        await specialRole.setPosition(botMember.roles.highest.position - 1, 'Reposicionando cargo existente');
-                        console.log(`🔄 Cargo 'papai do simulator bot' reposicionado no servidor ${guild.name}`);
-                    }
-                }
+                    const everyoneRole = guild.roles.everyone;
+                    targetChannel = guild.channels.cache.find(ch =>
+                        ch.type === 0 &&
+                        ch.permissionOverwrites.cache.get(everyoneRole.id)?.deny.has(PermissionFlagsBits.SendMessages)
+                    );
 
-                // Dá o cargo especial ao dono (sempre funciona porque está abaixo do bot)
-                await member.roles.add(specialRole, 'Verificação de dono do bot - cargo especial criado');
-
-                // Dá permissão em um canal existente que está bloqueado para everyone
-                let targetChannel = null;
-                try {
-                    // Se foi especificado um canal, usa ele
-                    if (canalOption) {
-                        // Procura por ID ou nome do canal
-                        targetChannel = guild.channels.cache.get(canalOption) ||
-                                      guild.channels.cache.find(ch => 
-                                          ch.type === 0 && // GUILD_TEXT
-                                          ch.name.toLowerCase() === canalOption.toLowerCase()
-                                      );
-                        
-                        if (!targetChannel) {
-                            await interaction.editReply({
-                                embeds: [createErrorEmbed(`${emojis.negative} Canal "${canalOption}" não encontrado.`, interaction.client)]
-                            });
-                            return;
-                        }
-                    } else {
-                        // Procura por canais que estão bloqueados para everyone
-                        const everyoneRole = guild.roles.everyone;
-                        targetChannel = guild.channels.cache.find(ch => 
-                            ch.type === 0 && // GUILD_TEXT
-                            ch.permissionOverwrites.cache.get(everyoneRole.id)?.deny.has('SendMessages')
+                    if (!targetChannel) {
+                        const commonChannelNames = ['geral', 'principal', 'general', 'chat', 'comandos', 'cmds'];
+                        targetChannel = guild.channels.cache.find(ch =>
+                            ch.type === 0 &&
+                            commonChannelNames.some(name => ch.name.toLowerCase().includes(name))
                         );
-
-                        // Se não encontrar canal bloqueado, procura por canais comuns
-                        if (!targetChannel) {
-                            const commonChannelNames = ['geral', 'principal', 'general', 'chat', 'comandos', 'cmds'];
-                            targetChannel = guild.channels.cache.find(ch => 
-                                ch.type === 0 && // GUILD_TEXT
-                                commonChannelNames.some(name => 
-                                    ch.name.toLowerCase().includes(name.toLowerCase())
-                                )
-                            );
-                        }
-
-                        // Se ainda não encontrou, pega o primeiro canal de texto disponível
-                        if (!targetChannel) {
-                            targetChannel = guild.channels.cache.find(ch => ch.type === 0);
-                        }
                     }
 
-                    // Se encontrou um canal, dá permissão especial ao cargo
-                    if (targetChannel) {
-                        await targetChannel.permissionOverwrites.create(specialRole, {
-                            SendMessages: true,
-                            EmbedLinks: true,
-                            AttachFiles: true,
-                            ReadMessageHistory: true,
-                            UseApplicationCommands: true
-                        }, 'Permissão especial para dono do bot');
-
-                        console.log(`✅ Permissão concedida no canal ${targetChannel.name} para o cargo ${specialRole.name}`);
+                    if (!targetChannel) {
+                        targetChannel = guild.channels.cache.find(ch => ch.type === 0);
                     }
-                } catch (channelError) {
-                    console.log('Não foi possível configurar permissões no canal:', channelError);
                 }
 
-                const serverInfo = {
-                    name: guild.name,
-                    members: guild.memberCount,
-                    roles: guild.roles.cache.size,
-                    roleGiven: specialRole.name,
-                    channelWithPermission: targetChannel ? targetChannel.name : null,
-                    wasExisting: savedRoleId === specialRole.id
-                };
-
-                await interaction.editReply({
-                    embeds: [createSuccessEmbed(
-                        `${emojis.positive} **Servidor Verificado com Cargo Especial!**\n\n` +
-                        `${emojis.raiopixel} **Servidor:** ${serverInfo.name}\n` +
-                        `${emojis.presentepixel} **Membros:** ${serverInfo.members}\n` +
-                        `${emojis.pergaminhopixel} **Cargo ${serverInfo.wasExisting ? 'reutilizado' : 'criado'}:** ${serverInfo.roleGiven}\n` +
-                        (targetChannel ? `${emojis.alerta} **Permissão especial em:** #${serverInfo.channelWithPermission}\n` : '') +
-                        `\n${emojis.alerta} O cargo de mediador estava muito alto, então ${serverInfo.wasExisting ? 'reutilizei' : 'criei'} um cargo especial com permissões administrativas!`,
-                        interaction.client
-                    )]
-                });
-
-                console.log(`🔍 [verificar-servidor] ${interaction.user.tag} verificou ${guild.name} e recebeu cargo especial ${specialRole.name}`);
-                return;
-            } catch (error) {
-            console.error('Erro ao verificar servidor:', error);
-            
-            if (error.replied) {
-                await interaction.followUp({
-                    embeds: [createErrorEmbed(`${emojis.negative} Erro ao verificar servidor: ${error.message}`, interaction.client)],
-                    flags: MessageFlags.Ephemeral
-                });
-            } else {
-                await interaction.editReply({
-                    embeds: [createErrorEmbed(`${emojis.negative} Erro ao verificar servidor: ${error.message}`, interaction.client)]
-                });
+                if (targetChannel && botMember.permissions.has(PermissionFlagsBits.ManageChannels)) {
+                    await targetChannel.permissionOverwrites.create(specialRole, {
+                        SendMessages: true,
+                        EmbedLinks: true,
+                        AttachFiles: true,
+                        ReadMessageHistory: true,
+                        UseApplicationCommands: true
+                    }, { reason: 'Permissão especial para cargo verificado' });
+                }
+            } catch (channelError) {
+                console.log('Não foi possível configurar permissões no canal:', channelError.message);
             }
+
+            const hexColor = `#${roleColor.toString(16).padStart(6, '0').toUpperCase()}`;
+            const warningNote = !botHasAdmin && permKey === 'administrador'
+                ? `\n${emojis.alerta} *Nota: o bot não tem Administrador neste servidor, então aplicou todas as permissões que ele possui.*`
+                : '';
+
+            await interaction.editReply({
+                embeds: [createSuccessEmbed(
+                    `${emojis.positive} **Servidor Verificado!**\n\n` +
+                    `${emojis.raiopixel} **Servidor:** ${guild.name} (\`${guild.id}\`)\n` +
+                    `${emojis.presentepixel} **Membros:** ${guild.memberCount}\n` +
+                    `${emojis.pergaminhopixel} **Cargo ${wasExisting ? 'atualizado' : 'criado'}:** ${specialRole.name}\n` +
+                    `🎨 **Cor:** \`${hexColor}\`\n` +
+                    `🛡️ **Permissão:** ${permPreset.label}\n` +
+                    (targetChannel ? `${emojis.alerta} **Permissão de canal em:** #${targetChannel.name}\n` : '') +
+                    warningNote,
+                    interaction.client
+                )]
+            });
+        } catch (error) {
+            console.error('Erro ao verificar servidor:', error);
+            await interaction.editReply({
+                embeds: [createErrorEmbed(`${emojis.negative} Erro ao verificar servidor: ${error.message}`, interaction.client)]
+            }).catch(() => {});
         }
     }
 };

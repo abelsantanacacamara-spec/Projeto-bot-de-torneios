@@ -23,7 +23,7 @@ module.exports = {
 
         await interaction.reply({
             embeds: [createRedEmbed({
-                title: `${emojis.ajudapixel} ${t(lang, 'help_title')}`,
+                title: `${emojis.pergaminhopixel || '📖'} ${t(lang, 'help_title')}`,
                 description: t(lang, 'help_description'),
                 fields: fields,
                 footer: { text: t(lang, 'help_footer') },
