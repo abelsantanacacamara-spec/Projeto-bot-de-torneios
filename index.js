@@ -221,6 +221,7 @@ function createClient(config) {
     client.commands = new Collection();
     client.disconnectedSince = null;
     client.reconnectingAttempt = false;
+    client.rateLimitedUntil = null;
 
     const { loadCommands } = require('./handlers/commandHandler');
     loadCommands(client);
@@ -247,6 +248,7 @@ function createClient(config) {
     client.on('shardResume', (shardId, replayedEvents) => {
         console.log(`✅ [${config.name}] Shard ${shardId} reconectada (${replayedEvents} eventos)`);
         client.disconnectedSince = null;
+        client.rateLimitedUntil = null;
     });
     client.on('invalidated', () => {
         console.error(`🚨 [${config.name}] Sessão invalidada pelo Discord! Tentando reconectar...`);
@@ -254,10 +256,24 @@ function createClient(config) {
     });
     client.rest.on('rateLimited', (info) => {
         console.warn(`⏳ [${config.name}] REST Rate Limited: route=${info.route}, timeToReset=${info.timeToReset}ms, global=${info.global}`);
+        if (info.route?.includes('/gateway/bot') && info.timeToReset > 15000) {
+            client.rateLimitedUntil = Date.now() + info.timeToReset + 5000;
+        }
     });
     client.rest.on('restDebug', (info) => {
         if (typeof info === 'string' && /429|global|waiting|retry|cloudflare|abort|timeout/i.test(info)) {
             console.warn(`🔍 [${config.name}] REST Debug: ${info}`);
+            if (info.includes('/gateway/bot')) {
+                const match = info.match(/Retry After\s*:\s*(\d+)ms/i);
+                if (match) {
+                    const retryMs = parseInt(match[1], 10);
+                    if (retryMs > 15000) {
+                        client.rateLimitedUntil = Date.now() + retryMs + 5000;
+                        const mins = Math.ceil(retryMs / 60000);
+                        console.warn(`⏸️ [${config.name}] Cooldown de /gateway/bot detectado (~${mins} min). Watchdog aguardará sem spammar login.`);
+                    }
+                }
+            }
         }
     });
 
@@ -344,6 +360,30 @@ setInterval(async () => {
             const isHealthy = client.isReady() && client.ws?.status === 0;
             if (isHealthy) {
                 client.disconnectedSince = null;
+                client.rateLimitedUntil = null;
+                continue;
+            }
+
+            // Se o Discord aplicou cooldown no /gateway/bot, aguarda o tempo exato sem martelar login nem reiniciar
+            if (client.rateLimitedUntil) {
+                if (Date.now() < client.rateLimitedUntil) {
+                    continue;
+                }
+                client.rateLimitedUntil = null;
+                if (!client.reconnectingAttempt) {
+                    client.reconnectingAttempt = true;
+                    console.log(`🔄 [${client.botConfig.name}] Cooldown de /gateway/bot finalizado. Tentando login limpo...`);
+                    try {
+                        client.destroy();
+                        await client.login(client.botConfig.token);
+                        client.disconnectedSince = null;
+                        console.log(`✅ [${client.botConfig.name}] Login pós-cooldown concluído!`);
+                    } catch (err) {
+                        console.error(`❌ [${client.botConfig.name}] Erro no login pós-cooldown:`, err.message);
+                    } finally {
+                        client.reconnectingAttempt = false;
+                    }
+                }
                 continue;
             }
 
@@ -363,7 +403,9 @@ setInterval(async () => {
                     console.log(`✅ [${client.botConfig.name}] Reconexão bem-sucedida pelo watchdog!`);
                 } catch (reloginErr) {
                     console.error(`❌ [${client.botConfig.name}] Falha ao reconectar:`, reloginErr.message);
-                    if (downMs >= 6 * 60 * 1000) {
+                    if (reloginErr.timeToReset && reloginErr.timeToReset > 15000) {
+                        client.rateLimitedUntil = Date.now() + reloginErr.timeToReset + 5000;
+                    } else if (downMs >= 6 * 60 * 1000 && !client.rateLimitedUntil) {
                         console.error(`🚨 [${client.botConfig.name}] Gateway irrecuperável há >6 min. Reiniciando processo para o Render subir limpo...`);
                         process.exit(1);
                     }
@@ -560,6 +602,9 @@ async function start() {
                 })
                 .catch(err => {
                     console.error(`❌ [${client.botConfig.name}] Falha no login:`, err.message);
+                    if (err.timeToReset && err.timeToReset > 15000) {
+                        client.rateLimitedUntil = Date.now() + err.timeToReset + 5000;
+                    }
                 })
         );
 
