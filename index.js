@@ -203,7 +203,19 @@ function createClient(config) {
             GatewayIntentBits.Guilds,
             GatewayIntentBits.GuildMessages,
             GatewayIntentBits.MessageContent
-        ]
+        ],
+        rest: {
+            timeout: 15000,
+            retries: 1,
+            rejectOnRateLimit: (info) => {
+                // Interações expiram em 3s no Discord: nunca esperar > 2.5s em fila de rate limit
+                if (info.route && info.route.includes('/interactions/')) {
+                    return info.timeToReset > 2500;
+                }
+                // Evita que qualquer rate limit longo (ex: 1h no IP compartilhado do Render) trave a fila do REST
+                return info.timeToReset > 20000;
+            }
+        }
     });
     client.botConfig = config;
     client.commands = new Collection();
@@ -242,6 +254,11 @@ function createClient(config) {
     });
     client.rest.on('rateLimited', (info) => {
         console.warn(`⏳ [${config.name}] REST Rate Limited: route=${info.route}, timeToReset=${info.timeToReset}ms, global=${info.global}`);
+    });
+    client.rest.on('restDebug', (info) => {
+        if (typeof info === 'string' && /429|global|waiting|retry|cloudflare|abort|timeout/i.test(info)) {
+            console.warn(`🔍 [${config.name}] REST Debug: ${info}`);
+        }
     });
 
     // Evento Ready
@@ -372,128 +389,109 @@ function formatUptime(seconds) {
 }
 
 let dashboardCache = { data: null, expiresAt: 0 };
-const userDisplayCache = new Map();
-const guildInviteCache = new Map();
+let dashboardInFlight = null;
 
 async function buildDashboardData() {
     const now = Date.now();
     if (dashboardCache.data && now < dashboardCache.expiresAt) {
-        // Atualiza apenas uptime em tempo real
         dashboardCache.data.stats.uptime = formatUptime(process.uptime());
         return dashboardCache.data;
     }
 
-    const readyClients = clients.filter(c => c.isReady());
-    if (readyClients.length === 0) {
-        return null;
+    if (dashboardInFlight) {
+        return dashboardInFlight;
     }
 
-    const primaryClient = readyClients[0];
-    const { getRankGlobal, countActiveTournaments, getTopServers } = require('./utils/database');
-    const activeSimulators = await countActiveTournaments();
-    const topPlayers = await getRankGlobal(10);
-
-    const rankGlobalWithNames = await Promise.all(topPlayers.map(async (player) => {
-        const cachedUser = userDisplayCache.get(player.user_id);
-        if (cachedUser && now < cachedUser.expiresAt) {
-            return { id: player.user_id, username: cachedUser.username, wins: player.wins || 0, points: player.points || 0 };
+    dashboardInFlight = (async () => {
+        const readyClients = clients.filter(c => c.isReady());
+        if (readyClients.length === 0) {
+            return null;
         }
 
-        let username = 'Jogador Desconhecido';
-        for (const client of readyClients) {
-            const cached = client.users.cache.get(player.user_id);
-            if (cached) {
-                username = cached.displayName || cached.username;
-                break;
-            }
-            try {
-                const user = await Promise.race([
-                    client.users.fetch(player.user_id),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500))
-                ]);
-                if (user) {
-                    username = user.displayName || user.username;
+        const primaryClient = readyClients[0];
+        const { getRankGlobal, countActiveTournaments, getTopServers } = require('./utils/database');
+        const activeSimulators = await countActiveTournaments();
+        const topPlayers = await getRankGlobal(10);
+
+        // Usa apenas cache local para nunca gerar tempestade de requests REST no dashboard
+        const rankGlobalWithNames = topPlayers.map((player) => {
+            let username = 'Jogador Desconhecido';
+            for (const client of readyClients) {
+                const cached = client.users.cache.get(player.user_id);
+                if (cached) {
+                    username = cached.displayName || cached.username;
                     break;
                 }
-            } catch (_) {}
-        }
-        userDisplayCache.set(player.user_id, { username, expiresAt: now + 10 * 60 * 1000 });
-        return { id: player.user_id, username, wins: player.wins || 0, points: player.points || 0 };
-    }));
+            }
+            return { id: player.user_id, username, wins: player.wins || 0, points: player.points || 0 };
+        });
 
-    const topServersData = await getTopServers(10);
-    const topServers = [];
-    for (const server of topServersData) {
-        if (topServers.length >= 3) break;
-        for (const client of readyClients) {
-            const guild = client.guilds.cache.get(server.guildId);
-            if (guild) {
-                let inviteUrl = guildInviteCache.get(guild.id)?.url || null;
-                const inviteEntry = guildInviteCache.get(guild.id);
-                if (!inviteEntry || now >= inviteEntry.expiresAt) {
-                    try {
-                        const invites = await Promise.race([
-                            guild.invites.fetch(),
-                            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2500))
-                        ]);
-                        const permanentInvite = invites.find(inv => inv.maxAge === 0) || invites.first();
-                        inviteUrl = permanentInvite ? `https://discord.gg/${permanentInvite.code}` : null;
-                    } catch (_) {}
-                    guildInviteCache.set(guild.id, { url: inviteUrl, expiresAt: now + 10 * 60 * 1000 });
+        const topServersData = await getTopServers(10);
+        const topServers = [];
+        for (const server of topServersData) {
+            if (topServers.length >= 3) break;
+            for (const client of readyClients) {
+                const guild = client.guilds.cache.get(server.guildId);
+                if (guild) {
+                    const inviteUrl = guild.vanityURLCode ? `https://discord.gg/${guild.vanityURLCode}` : null;
+                    topServers.push({
+                        name: guild.name,
+                        icon: guild.iconURL(),
+                        memberCount: guild.memberCount,
+                        simulatorsCreated: server.simulatorsCreated,
+                        inviteUrl
+                    });
+                    break;
                 }
-                topServers.push({
-                    name: guild.name,
-                    icon: guild.iconURL(),
-                    memberCount: guild.memberCount,
-                    simulatorsCreated: server.simulatorsCreated,
-                    inviteUrl
-                });
-                break;
             }
         }
-    }
 
-    let totalGuilds = 0;
-    let totalUsers = 0;
-    const allGuilds = [];
-    for (const client of readyClients) {
-        totalGuilds += client.guilds.cache.size;
-        totalUsers += client.guilds.cache.reduce((acc, guild) => acc + (guild.memberCount || 0), 0);
-        client.guilds.cache.forEach(g => allGuilds.push({ name: g.name, memberCount: g.memberCount || 0, icon: g.iconURL() }));
-    }
+        let totalGuilds = 0;
+        let totalUsers = 0;
+        const allGuilds = [];
+        for (const client of readyClients) {
+            totalGuilds += client.guilds.cache.size;
+            totalUsers += client.guilds.cache.reduce((acc, guild) => acc + (guild.memberCount || 0), 0);
+            client.guilds.cache.forEach(g => allGuilds.push({ name: g.name, memberCount: g.memberCount || 0, icon: g.iconURL() }));
+        }
 
-    allGuilds.sort((a, b) => b.memberCount - a.memberCount);
+        allGuilds.sort((a, b) => b.memberCount - a.memberCount);
 
-    const data = {
-        bot: {
-            username: primaryClient.user.username,
-            avatar: primaryClient.user.displayAvatarURL(),
-            tag: primaryClient.user.tag
-        },
-        stats: {
-            totalGuilds,
-            totalUsers,
-            totalCommands: primaryClient.commands.size,
-            totalPlayers: topPlayers.length,
-            activeSimulators,
-            uptime: formatUptime(process.uptime()),
-            totalBots: clients.length,
-            onlineBots: readyClients.length
-        },
-        ready: true,
-        rankGlobal: rankGlobalWithNames,
-        topServers,
-        guilds: allGuilds,
-        bots: readyClients.map(c => ({
-            username: c.user.username,
-            avatar: c.user.displayAvatarURL(),
-            tag: c.user.tag,
-            guilds: c.guilds.cache.size
-        }))
-    };
+        const data = {
+            bot: {
+                username: primaryClient.user.username,
+                avatar: primaryClient.user.displayAvatarURL(),
+                tag: primaryClient.user.tag
+            },
+            stats: {
+                totalGuilds,
+                totalUsers,
+                totalCommands: primaryClient.commands.size,
+                totalPlayers: topPlayers.length,
+                activeSimulators,
+                uptime: formatUptime(process.uptime()),
+                totalBots: clients.length,
+                onlineBots: readyClients.length
+            },
+            ready: true,
+            rankGlobal: rankGlobalWithNames,
+            topServers,
+            guilds: allGuilds,
+            bots: readyClients.map(c => ({
+                username: c.user.username,
+                avatar: c.user.displayAvatarURL(),
+                tag: c.user.tag,
+                guilds: c.guilds.cache.size
+            }))
+        };
 
-    dashboardCache = { data, expiresAt: now + 60 * 1000 };
-    return data;
+        dashboardCache = { data, expiresAt: Date.now() + 60 * 1000 };
+        return data;
+    })().finally(() => {
+        dashboardInFlight = null;
+    });
+
+    return dashboardInFlight;
 }
 
 app.get('/', async (req, res) => {

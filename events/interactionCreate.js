@@ -70,7 +70,12 @@ module.exports = {
                     }).catch(() => {});
                 }
             } catch (error) {
-                console.error(`Erro ao executar comando ${interaction.commandName}:`, error);
+                const ageMs = Date.now() - interaction.createdTimestamp;
+                console.error(`Erro ao executar comando ${interaction.commandName} (latência=${ageMs}ms, code=${error.code}):`, error.message || error);
+
+                if (error.code === 10062) {
+                    return;
+                }
 
                 try {
                     const errorMessage = {
@@ -84,7 +89,9 @@ module.exports = {
                         await interaction.reply(errorMessage);
                     }
                 } catch (replyError) {
-                    console.error('Não foi possível responder ao erro:', replyError.message);
+                    if (replyError.code !== 10062) {
+                        console.error('Não foi possível responder ao erro:', replyError.message);
+                    }
                 }
             }
         }
@@ -107,7 +114,12 @@ module.exports = {
                     }).catch(() => {});
                 }
             } catch (error) {
-                console.error(`❌ Erro ao processar ${type} (${interaction.customId}):`, error);
+                const ageMs = Date.now() - interaction.createdTimestamp;
+                console.error(`❌ Erro ao processar ${type} (${interaction.customId}) (latência=${ageMs}ms, code=${error.code}):`, error.message || error);
+
+                if (error.code === 10062) {
+                    return;
+                }
 
                 try {
                     const errorMessage = {
@@ -121,7 +133,9 @@ module.exports = {
                         await interaction.reply(errorMessage);
                     }
                 } catch (replyError) {
-                    console.error('Não foi possível responder ao erro:', replyError.message);
+                    if (replyError.code !== 10062) {
+                        console.error('Não foi possível responder ao erro:', replyError.message);
+                    }
                 }
             }
         }
