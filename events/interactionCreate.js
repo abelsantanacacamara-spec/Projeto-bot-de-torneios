@@ -5,6 +5,59 @@ const { createBlueEmbed } = require('../utils/embeds');
 const { MessageFlags } = require('discord.js');
 const { getEmojis } = require('../utils/emojis');
 
+const lastBucketProbe = new Map();
+
+function handleInteractionError(interaction, error, label, emojis) {
+    const ageMs = Date.now() - interaction.createdTimestamp;
+    const isRateLimit = error?.name === 'RateLimitError';
+    const isExpired = error?.code === 10062;
+
+    if (isRateLimit) {
+        const mins = Math.round((error.timeToReset || 0) / 60000);
+        console.error(
+            `⏳ RateLimitError ao ${label} (latência=${ageMs}ms, rota=${error.route}, reset=${error.timeToReset}ms ~${mins}min, scope=${error.scope}, global=${error.global})`
+        );
+
+        // Se o lock local for > 1 min, permite revalidar com a API do Discord no máximo 1x a cada 5 min
+        if ((error.timeToReset || 0) > 60000 && error.hash && error.majorParameter !== undefined) {
+            const bucketKey = `${error.hash}:${error.majorParameter}`;
+            const lastProbe = lastBucketProbe.get(bucketKey) || 0;
+            if (Date.now() - lastProbe >= 5 * 60 * 1000) {
+                lastBucketProbe.set(bucketKey, Date.now());
+                if (interaction.client?.rest?.handlers instanceof Map) {
+                    interaction.client.rest.handlers.delete(bucketKey);
+                    console.warn(`🔄 Bucket ${bucketKey} limpo para revalidação na próxima interação.`);
+                }
+            }
+        }
+        return Promise.resolve();
+    }
+
+    console.error(
+        `❌ Erro ao ${label} (latência=${ageMs}ms, code=${error?.code}):`,
+        error?.message || error?.name || error
+    );
+
+    if (isExpired) {
+        return Promise.resolve();
+    }
+
+    const errorMessage = {
+        content: `${emojis.negative} Ocorreu um erro ao processar esta ação.`,
+        flags: MessageFlags.Ephemeral
+    };
+
+    const sendPromise = (interaction.replied || interaction.deferred)
+        ? interaction.followUp(errorMessage)
+        : interaction.reply(errorMessage);
+
+    return sendPromise.catch(replyError => {
+        if (replyError?.code !== 10062 && replyError?.name !== 'RateLimitError') {
+            console.error('Não foi possível responder ao erro:', replyError?.message || replyError?.name || replyError);
+        }
+    });
+}
+
 module.exports = {
     name: 'interactionCreate',
     async execute(interaction) {
@@ -70,29 +123,7 @@ module.exports = {
                     }).catch(() => {});
                 }
             } catch (error) {
-                const ageMs = Date.now() - interaction.createdTimestamp;
-                console.error(`Erro ao executar comando ${interaction.commandName} (latência=${ageMs}ms, code=${error.code}):`, error.message || error);
-
-                if (error.code === 10062) {
-                    return;
-                }
-
-                try {
-                    const errorMessage = {
-                        content: `${emojis.negative} Ocorreu um erro ao executar este comando.`,
-                        flags: MessageFlags.Ephemeral
-                    };
-
-                    if (interaction.replied || interaction.deferred) {
-                        await interaction.followUp(errorMessage);
-                    } else {
-                        await interaction.reply(errorMessage);
-                    }
-                } catch (replyError) {
-                    if (replyError.code !== 10062) {
-                        console.error('Não foi possível responder ao erro:', replyError.message);
-                    }
-                }
+                await handleInteractionError(interaction, error, `executar comando ${interaction.commandName}`, emojis);
             }
         }
         // Botões e Select Menus
@@ -114,29 +145,7 @@ module.exports = {
                     }).catch(() => {});
                 }
             } catch (error) {
-                const ageMs = Date.now() - interaction.createdTimestamp;
-                console.error(`❌ Erro ao processar ${type} (${interaction.customId}) (latência=${ageMs}ms, code=${error.code}):`, error.message || error);
-
-                if (error.code === 10062) {
-                    return;
-                }
-
-                try {
-                    const errorMessage = {
-                        content: `${emojis.negative} Ocorreu um erro ao processar esta ação.`,
-                        flags: MessageFlags.Ephemeral
-                    };
-
-                    if (interaction.replied || interaction.deferred) {
-                        await interaction.followUp(errorMessage);
-                    } else {
-                        await interaction.reply(errorMessage);
-                    }
-                } catch (replyError) {
-                    if (replyError.code !== 10062) {
-                        console.error('Não foi possível responder ao erro:', replyError.message);
-                    }
-                }
+                await handleInteractionError(interaction, error, `processar ${type} (${interaction.customId})`, emojis);
             }
         }
     }
